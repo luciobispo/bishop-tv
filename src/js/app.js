@@ -41,6 +41,47 @@ const App = {
     }
   },
 
+  async openXtreamCatalog(type, categoryName) {
+    const view = type === 'movie' ? 'movies' : 'series';
+    const label = type === 'movie' ? 'Filmes' : 'Séries';
+    U.loader(true, `Carregando ${label}`, 'Preparando…');
+    try {
+      await Lib.loadXtreamCategories(type, (message) => U.loaderSub(message));
+      const requested = categoryName && categoryName !== '__all__' && categoryName !== '__fav__'
+        ? categoryName
+        : UI.state[type].cat !== '__all__' && UI.state[type].cat !== '__fav__'
+          ? UI.state[type].cat : '';
+      const category = Lib.cats[type].some((item) => item.name === requested)
+        ? requested : (Lib.cats[type][0] && Lib.cats[type][0].name);
+      UI.state[type].cat = category || '__all__';
+      if (category) {
+        await Lib.loadXtreamCategory(type, category, (message) => U.loaderSub(message));
+      }
+      if (UI.view === view) UI.renderCatalog(type);
+    } catch (err) {
+      if (UI.view === view) UI.renderCatalog(type);
+      U.toast(`Não foi possível carregar ${label.toLowerCase()}: ${err.message || err}`, 'warn', 7000);
+    } finally {
+      U.loader(false);
+    }
+  },
+
+  async loadXtreamCategory(type, categoryName) {
+    const view = type === 'movie' ? 'movies' : 'series';
+    const label = type === 'movie' ? 'filmes' : 'séries';
+    UI.state[type].cat = categoryName;
+    U.loader(true, `Carregando ${label}`, categoryName);
+    try {
+      await Lib.loadXtreamCategory(type, categoryName, (message) => U.loaderSub(message));
+      if (UI.view === view && UI.state[type].cat === categoryName) UI.renderCatalog(type);
+    } catch (err) {
+      if (UI.view === view && UI.state[type].cat === categoryName) UI.renderCatalog(type);
+      U.toast(`Não foi possível carregar a categoria: ${err.message || err}`, 'warn', 7000);
+    } finally {
+      U.loader(false);
+    }
+  },
+
   /* ================================================================
    * Carregamento de fonte
    * ================================================================ */
@@ -59,10 +100,11 @@ const App = {
       UI.state.movie.cat = '__all__';
       UI.state.series.cat = '__all__';
       UI.nav('home');
-      U.toast(
-        `${Lib.live.length.toLocaleString('pt-BR')} canais · ` +
-        `${Lib.movies.length.toLocaleString('pt-BR')} filmes · ` +
-        `${Lib.series.length.toLocaleString('pt-BR')} séries`, 'ok');
+      U.toast(Lib.xtreamDeferred
+        ? `${Lib.live.length.toLocaleString('pt-BR')} canais carregados · filmes e séries sob demanda`
+        : `${Lib.live.length.toLocaleString('pt-BR')} canais · ` +
+          `${Lib.movies.length.toLocaleString('pt-BR')} filmes · ` +
+          `${Lib.series.length.toLocaleString('pt-BR')} séries`, 'ok');
     } catch (err) {
       U.loader(false);
       throw err;
@@ -191,7 +233,12 @@ const App = {
       const r = UI.catalogRefs(type);
       U.on($(r.cats), 'click', '.cat-item', (_e, el) => {
         UI.state[type].cat = el.dataset.cat;
-        UI.renderCatalog(type);
+        if (Lib.xtreamDeferred && ['movie', 'series'].includes(type) &&
+            el.dataset.cat !== '__all__' && el.dataset.cat !== '__fav__') {
+          this.loadXtreamCategory(type, el.dataset.cat);
+        } else {
+          UI.renderCatalog(type);
+        }
         $('#app').scrollTop = 0;
       });
       $(r.catFilter).addEventListener('input', U.debounce(() => UI.renderCategories(type), 200));

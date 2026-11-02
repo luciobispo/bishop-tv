@@ -176,11 +176,11 @@ const EPG = {
       const w = this.writer(src.id, gen);
       const parser = this.parser(from, now + this.AHEAD_MS, w);
       let res;
-      if (window.bishop.stream) {
+      if (window.bishop.streamEpg) {
         // Android: interpreta e grava enquanto lê, sem montar o XML inteiro.
-        res = await window.bishop.stream(url, { timeout: 180000, onChunk: (c) => parser.push(c) });
+        res = await window.bishop.streamEpg(url, { timeout: 180000, onChunk: (c) => parser.push(c) });
       } else {
-        res = await window.bishop.get(url, { timeout: 180000 });
+        res = await window.bishop.getEpg(url, { timeout: 180000 });
         const SLICE = 512 * 1024;
         for (let i = 0; res.ok && i < res.data.length; i += SLICE) {
           await parser.push(res.data.slice(i, i + SLICE));

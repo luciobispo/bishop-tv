@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('bishop', {
   },
 
   get: (url, opts) => ipcRenderer.invoke('net:get', url, opts),
+  getEpg: (url, opts) => ipcRenderer.invoke('net:getEpg', url, opts),
   getJson: (url) => ipcRenderer.invoke('net:getJson', url),
   probe: (url) => ipcRenderer.invoke('net:probe', url),
   // VLC/mpv para o que o Chromium não toca (MKV, áudio AC3/E-AC3).

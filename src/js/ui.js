@@ -29,12 +29,26 @@ const UI = {
     $$('.rail-item').forEach((b) => b.classList.toggle('active', b.dataset.nav === view));
     $('#app').scrollTop = 0;
     this._releaseHidden(view);
+    if (Lib.xtreamDeferred) {
+      if (view === 'movies') Lib.releaseXtreamType('series');
+      else if (view === 'series') Lib.releaseXtreamType('movie');
+      else {
+        Lib.releaseXtreamType('movie');
+        Lib.releaseXtreamType('series');
+      }
+    }
 
     switch (view) {
       case 'home':     this.renderHome(); break;
       case 'live':     this.renderCatalog('live', opts.cat); break;
-      case 'movies':   this.renderCatalog('movie', opts.cat); break;
-      case 'series':   this.renderCatalog('series', opts.cat); break;
+      case 'movies':
+        if (Lib.xtreamDeferred) App.openXtreamCatalog('movie', opts.cat);
+        else this.renderCatalog('movie', opts.cat);
+        break;
+      case 'series':
+        if (Lib.xtreamDeferred) App.openXtreamCatalog('series', opts.cat);
+        else this.renderCatalog('series', opts.cat);
+        break;
       case 'mylist':   this.renderMyList(); break;
       case 'search':   this.renderSearch(); break;
       case 'sources':  this.renderSources(); break;
@@ -322,7 +336,8 @@ const UI = {
 
     this.renderCategories(type);
 
-    const label = st.cat === '__all__' ? `Todos · ${r.label}`
+    const label = st.cat === '__all__' && Lib.xtreamDeferred ? `Carregados · ${r.label}`
+      : st.cat === '__all__' ? `Todos · ${r.label}`
       : st.cat === '__fav__' ? `Favoritos · ${r.label}` : st.cat;
     $(r.title).textContent = label;
 
@@ -333,7 +348,15 @@ const UI = {
     if (sel && sel.value !== this.sortOf(type)) sel.value = this.sortOf(type);
 
     $(r.count).textContent = `${items.length.toLocaleString('pt-BR')} ${items.length === 1 ? 'item' : 'itens'}`;
-    this.renderGrid($(r.grid), items, r.shape);
+    if (!items.length && Lib.xtreamDeferred && ['movie', 'series'].includes(type) &&
+        (st.cat === '__all__' || st.cat === '__fav__')) {
+      const noCategories = Lib.xtreamCategoriesLoaded[type] && !Lib.xtreamCategories[type].length;
+      $(r.grid).innerHTML = `<div class="empty" style="grid-column:1/-1">${noCategories
+        ? 'O servidor não retornou categorias para este catálogo.'
+        : 'Escolha uma categoria para carregar os itens.'}</div>`;
+    } else {
+      this.renderGrid($(r.grid), items, r.shape);
+    }
   },
 
   renderCategories(type) {
@@ -342,10 +365,12 @@ const UI = {
     const host = $(r.cats);
     const q = U.norm($(r.catFilter) ? $(r.catFilter).value : '');
     const total = Lib.listOf(type).length;
-    const favCount = Lib.listOf(type).filter((i) => Store.isFav(i.seriesKey || i.key)).length;
+    const favCount = Lib.xtreamDeferred
+      ? Lib.byCategory(type, '__fav__').length
+      : Lib.listOf(type).filter((i) => Store.isFav(i.seriesKey || i.key)).length;
 
     let html = `<button class="cat-item ${st.cat === '__all__' ? 'active' : ''}" data-cat="__all__">
-        <span class="label">Todos</span><span class="n">${total.toLocaleString('pt-BR')}</span></button>`;
+        <span class="label">${Lib.xtreamDeferred && ['movie', 'series'].includes(type) ? 'Carregados' : 'Todos'}</span>${total ? `<span class="n">${total.toLocaleString('pt-BR')}</span>` : ''}</button>`;
     if (favCount) {
       html += `<button class="cat-item ${st.cat === '__fav__' ? 'active' : ''}" data-cat="__fav__">
         <span class="label">★ Favoritos</span><span class="n">${favCount}</span></button>`;
@@ -353,7 +378,7 @@ const UI = {
     for (const c of Lib.cats[type]) {
       if (q && !U.norm(c.name).includes(q)) continue;
       html += `<button class="cat-item ${st.cat === c.name ? 'active' : ''}" data-cat="${U.esc(c.name)}">
-        <span class="label">${U.esc(c.name)}</span><span class="n">${c.count.toLocaleString('pt-BR')}</span></button>`;
+        <span class="label">${U.esc(c.name)}</span>${c.count ? `<span class="n">${c.count.toLocaleString('pt-BR')}</span>` : ''}</button>`;
     }
     host.innerHTML = html;
   },
@@ -506,7 +531,9 @@ const UI = {
     if (!items.length) {
       const other = counts.all
         ? '<li>Há resultados em outra aba — veja os números acima.</li>'
-        : '<li>Digite só o começo do nome, sem o ano ou a qualidade (HD, 4K).</li>' +
+        : Lib.xtreamDeferred
+          ? '<li>Abra Filmes ou Séries para carregar as categorias antes de buscar nesses catálogos.</li>'
+          : '<li>Digite só o começo do nome, sem o ano ou a qualidade (HD, 4K).</li>' +
           '<li>Ou use as iniciais: “bbb” encontra “Big Brother Brasil”.</li>';
       return show(`<div class="empty-title">Nenhum resultado</div><ol class="empty-hints">${other}</ol>`);
     }
@@ -898,19 +925,21 @@ const UI = {
       const desc = s.type === 'xtream' ? `${U.esc(s.host)} · ${U.esc(s.user)}`
         : s.type === 'url' ? U.esc(s.url) : U.esc(s.path || 'arquivo local');
       const sync = s.lastSync ? new Date(s.lastSync).toLocaleString('pt-BR') : 'nunca';
+      const count = s.count && !(window.bishop.platform === 'android' && s.type === 'xtream')
+        ? `${s.count.toLocaleString('pt-BR')} itens · ` : '';
       return `
-        <div class="source-item ${active ? 'active' : ''}" data-src="${s.id}">
+        <div class="source-item ${active ? 'active' : ''}" data-src="${U.esc(s.id)}">
           <div class="src-ico">${icons[s.type] || icons.url}</div>
           <div class="src-info">
             <div class="src-name">${U.esc(s.name)} <span class="src-tag">${active ? 'Em uso' : tags[s.type]}</span></div>
             <div class="src-desc">${desc}</div>
-            <div class="src-desc">${s.count ? s.count.toLocaleString('pt-BR') + ' itens · ' : ''}atualizado: ${sync}</div>
+            <div class="src-desc">${count}atualizado: ${sync}</div>
           </div>
           <div class="src-actions">
-            ${active ? '' : `<button class="btn btn-ghost sm" data-use="${s.id}">Usar</button>`}
-            ${s.type === 'url' ? `<button class="btn btn-ghost sm" data-edit="${s.id}">Editar</button>` : ''}
-            <button class="btn btn-ghost sm" data-sync="${s.id}">Atualizar</button>
-            <button class="btn btn-danger sm" data-del="${s.id}">Remover</button>
+            ${active ? '' : `<button class="btn btn-ghost sm" data-use="${U.esc(s.id)}">Usar</button>`}
+            ${s.type === 'url' ? `<button class="btn btn-ghost sm" data-edit="${U.esc(s.id)}">Editar</button>` : ''}
+            <button class="btn btn-ghost sm" data-sync="${U.esc(s.id)}">Atualizar</button>
+            <button class="btn btn-danger sm" data-del="${U.esc(s.id)}">Remover</button>
           </div>
         </div>`;
     }).join('');
@@ -921,7 +950,7 @@ const UI = {
 
   sourceEditHTML(s, active, icons) {
     return `
-      <div class="source-item editing ${active ? 'active' : ''}" data-src="${s.id}">
+      <div class="source-item editing ${active ? 'active' : ''}" data-src="${U.esc(s.id)}">
         <div class="src-ico">${icons.url}</div>
         <div class="src-edit">
           <label class="field">
@@ -940,7 +969,7 @@ const UI = {
           </div>
         </div>
         <div class="src-actions">
-          <button class="btn btn-play sm" data-save="${s.id}">Salvar</button>
+          <button class="btn btn-play sm" data-save="${U.esc(s.id)}">Salvar</button>
           <button class="btn btn-ghost sm" data-cancel-edit>Cancelar</button>
         </div>
       </div>`;

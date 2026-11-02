@@ -200,6 +200,109 @@ const Xtream = {
     return items;
   },
 
+  async loadCategories(src, type) {
+    const action = {
+      live: 'get_live_categories',
+      movie: 'get_vod_categories',
+      series: 'get_series_categories'
+    }[type];
+    if (!action) throw new Error('Tipo de catálogo Xtream inválido.');
+    const list = await this.call(src, { action });
+    if (!Array.isArray(list)) throw new Error('O servidor não retornou categorias válidas.');
+    const categories = new Map();
+    for (const category of list) {
+      if (!category || category.category_id == null) continue;
+      const name = String(category.category_name || 'Diversos');
+      let entry = categories.get(name);
+      if (!entry) {
+        entry = { id: String(category.category_id), ids: [], name };
+        categories.set(name, entry);
+      }
+      entry.ids.push(String(category.category_id));
+    }
+    return Array.from(categories.values());
+  },
+
+  async loadSection(src, type, categoryId, categoryName, categories, onProgress) {
+    const config = {
+      live: { action: 'get_live_streams', label: 'canais ao vivo' },
+      movie: { action: 'get_vod_streams', label: 'filmes' },
+      series: { action: 'get_series', label: 'séries' }
+    }[type];
+    if (!config) throw new Error('Tipo de catálogo Xtream inválido.');
+    if (onProgress) onProgress(`Carregando ${config.label}…`);
+    const categoryNames = new Map((categories || []).map((category) => [String(category.id), category.name]));
+    const params = { action: config.action };
+    if (categoryId != null) params.category_id = String(categoryId);
+    const raw = await this.call(src, params);
+    if (!Array.isArray(raw)) throw new Error('O servidor não retornou itens válidos.');
+    const items = [];
+    for (let i = 0; i < raw.length; i++) {
+      const s = raw[i];
+      raw[i] = null;
+      if (!s) continue;
+      const name = String(s.name || '').trim();
+      if (type === 'live') {
+        items.push({
+          key: 'x' + src.id + 'l' + s.stream_id,
+          name,
+          title: U.cleanName(name),
+          logo: s.stream_icon || '',
+          group: categoryNames.get(String(s.category_id)) || categoryName || 'Sem categoria',
+          type: 'live',
+          streamId: s.stream_id,
+          url: this.liveUrl(src, s.stream_id, 'm3u8'),
+          altUrl: this.liveUrl(src, s.stream_id, 'ts'),
+          chno: s.num || '',
+          ...(s.epg_channel_id ? { epgId: String(s.epg_channel_id) } : {}),
+          ...(String(s.tv_archive) === '1' ? { archive: parseInt(s.tv_archive_duration, 10) || 1 } : {}),
+          xtream: true
+        });
+      } else if (type === 'movie') {
+        items.push({
+          key: 'x' + src.id + 'm' + s.stream_id,
+          name,
+          title: U.titleOf(name),
+          logo: s.stream_icon || s.cover || '',
+          group: categoryNames.get(String(s.category_id)) || categoryName || 'Diversos',
+          type: 'movie',
+          streamId: s.stream_id,
+          ext: s.container_extension || 'mp4',
+          url: this.vodUrl(src, s.stream_id, s.container_extension || 'mp4'),
+          rating: s.rating || s.rating_5based || '',
+          year: s.year || U.year(name),
+          added: s.added ? Number(s.added) * 1000 : 0,
+          xtream: true
+        });
+      } else {
+        items.push({
+          key: 'x' + src.id + 's' + s.series_id,
+          name,
+          title: U.titleOf(name),
+          logo: s.cover || '',
+          backdrop: (Array.isArray(s.backdrop_path) && s.backdrop_path[0]) || '',
+          group: categoryNames.get(String(s.category_id)) || categoryName || 'Diversos',
+          type: 'series',
+          seriesId: s.series_id,
+          seriesKey: 'x' + src.id + 's' + s.series_id,
+          seriesName: U.titleOf(name),
+          plot: s.plot || '',
+          cast: s.cast || '',
+          director: s.director || '',
+          genre: s.genre || '',
+          rating: s.rating || '',
+          added: s.last_modified ? Number(s.last_modified) * 1000 : 0,
+          year: s.releaseDate ? String(s.releaseDate).slice(0, 4) : U.year(name),
+          episodeRunTime: s.episode_run_time || '',
+          lazyEpisodes: true,
+          xtream: true
+        });
+      }
+    }
+    raw.length = 0;
+    return items;
+  },
+
   /* ---------------- detalhes ---------------- */
   async vodInfo(src, streamId) {
     try {

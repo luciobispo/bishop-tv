@@ -119,12 +119,15 @@
    * do Capacitor — ver NativeHttpPlugin. Com `onChunk`, o texto vai sendo
    * entregue enquanto é lido, para listas que não cabem na memória de uma vez.
    */
-  async function httpGetOnce(url, { timeout = 30000, json = false, onChunk } = {}) {
+  async function httpGetOnce(url, { timeout = 30000, json = false, onChunk, epg = false } = {}) {
     let path = '';
     try {
-      const res = await NativeHttp.download({ url, userAgent, timeoutMs: timeout });
+      const res = await NativeHttp.download({ url, userAgent, timeoutMs: timeout, epg });
       path = res.path || '';
-      if (res.status >= 400) {
+      if (res.status >= 300) {
+        if (epg && res.status < 400) {
+          return { ok: false, error: 'O servidor redirecionou o endereço do guia; redirecionamentos não são permitidos.' };
+        }
         const extra = res.status === 401 || res.status === 403
           ? ' — usuário, senha ou assinatura recusados pelo servidor'
           : res.status === 404 ? ' — este endereço não existe nesse servidor' : '';
@@ -238,8 +241,10 @@
     pathForFile: () => '',
 
     get: (url, opts) => httpGet(url, opts || {}),
+    getEpg: (url, opts) => httpGet(url, { ...(opts || {}), epg: true }),
     // Só no Android: listas M3U grandes são interpretadas enquanto são lidas.
     stream: (url, { timeout, onChunk } = {}) => httpGet(url, { timeout, onChunk }),
+    streamEpg: (url, { timeout, onChunk } = {}) => httpGet(url, { timeout, onChunk, epg: true }),
     getJson: (url) => httpGet(url, { json: true }),
     // Só o player web usa; no Android quem toca é o ExoPlayer.
     probe: () => Promise.resolve({ ok: false, error: 'indisponível no Android' }),

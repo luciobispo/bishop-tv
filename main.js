@@ -4,6 +4,10 @@ const { app, BrowserWindow, ipcMain, dialog, session, shell, powerSaveBlocker, n
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
+const dns = require('dns').promises;
+const nodeNet = require('net');
+const nodeHttp = require('http');
+const nodeHttps = require('https');
 
 const isDev = process.argv.includes('--dev');
 
@@ -443,6 +447,7 @@ async function httpGetOnce(url, { timeout = 30000, json = false } = {}) {
         error: `O servidor respondeu ${res.status} ${res.statusText}${extra}.`
       };
     }
+
     const text = await res.text();
     if (!json) return { ok: true, data: text };
     try {
@@ -468,6 +473,124 @@ async function httpGetOnce(url, { timeout = 30000, json = false } = {}) {
     };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function isPublicIPv4(address) {
+  const octets = address.split('.').map(Number);
+  if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const [a, b, c] = octets;
+  return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 0) ||
+    (a === 192 && b === 88 && c === 99) ||
+    (a === 192 && b === 168) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113));
+}
+
+function ipv6Groups(address) {
+  const halves = address.toLowerCase().split('::');
+  if (halves.length > 2) return null;
+  const parseHalf = (half) => half ? half.split(':') : [];
+  const left = parseHalf(halves[0]);
+  const right = parseHalf(halves[1]);
+  const expandIPv4 = (groups) => {
+    if (!groups.length || !groups[groups.length - 1].includes('.')) return groups;
+    const octets = groups.pop().split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    groups.push(((octets[0] << 8) | octets[1]).toString(16), ((octets[2] << 8) | octets[3]).toString(16));
+    return groups;
+  };
+  if (!expandIPv4(left) || !expandIPv4(right)) return null;
+  const zeros = 8 - left.length - right.length;
+  if ((halves.length === 1 && zeros !== 0) || (halves.length === 2 && zeros < 1)) return null;
+  return left.concat(Array(zeros).fill('0'), right).map((part) => {
+    if (!/^[\da-f]{1,4}$/.test(part)) return NaN;
+    return parseInt(part, 16);
+  });
+}
+
+function isPublicAddress(address) {
+  const version = nodeNet.isIP(address);
+  if (version === 4) return isPublicIPv4(address);
+  if (version !== 6) return false;
+  const groups = ipv6Groups(address);
+  if (!groups || groups.some(Number.isNaN)) return false;
+  if (groups.slice(0, 5).every((n) => n === 0) && groups[5] === 0xffff) {
+    const ipv4 = [groups[6] >> 8, groups[6] & 255, groups[7] >> 8, groups[7] & 255].join('.');
+    return isPublicIPv4(ipv4);
+  }
+  const first = groups[0];
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 ||
+      (first & 0xff00) === 0xff00 || (first & 0xe000) !== 0x2000) return false;
+  if (groups[0] === 0x2001 && (groups[1] === 0x0db8 || groups[1] === 0x0002)) return false;
+  if (groups[0] === 0x2002) return false;
+  return true;
+}
+
+async function validateEpgUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('O endereço do guia não é uma URL válida.');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('O endereço do guia deve usar HTTP ou HTTPS.');
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (/\.(?:localhost|local|internal|test|invalid|example|home\.arpa)$/.test(host) ||
+      host === 'localhost') {
+    throw new Error('O endereço do guia não pode apontar para uma rede local.');
+  }
+  if (nodeNet.isIP(host)) {
+    if (!isPublicAddress(host)) throw new Error('O endereço do guia não pode apontar para uma rede local.');
+    return { url, address: { address: host, family: nodeNet.isIP(host) } };
+  }
+  let addresses;
+  try {
+    addresses = await dns.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error('Não foi possível validar o endereço de rede do guia.');
+  }
+  if (!addresses.length || addresses.some((entry) => !isPublicAddress(entry.address))) {
+    throw new Error('O endereço do guia não pode apontar para uma rede local.');
+  }
+  return { url, address: addresses[0] };
+}
+
+async function httpGetEpg(value, { timeout = 180000 } = {}) {
+  try {
+    const { url, address } = await validateEpgUrl(value);
+    return await new Promise((resolve) => {
+      const request = (url.protocol === 'https:' ? nodeHttps : nodeHttp).request(url, {
+        headers: { 'User-Agent': currentUA, 'Accept': '*/*' },
+        lookup: (_hostname, _options, callback) => callback(null, address.address, address.family)
+      }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400) {
+          res.resume();
+          resolve({ ok: false, error: 'O servidor redirecionou o endereço do guia; redirecionamentos não são permitidos.' });
+          return;
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          resolve({ ok: false, error: `O servidor respondeu ${res.statusCode} ${res.statusMessage || ''}.` });
+          return;
+        }
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => resolve({ ok: true, data: Buffer.concat(chunks).toString('utf8') }));
+      });
+      request.setTimeout(timeout, () => request.destroy(new Error('A conexão com o guia excedeu o tempo limite.')));
+      request.on('error', (err) => resolve({ ok: false, error: String(err.message || err) }));
+      request.end();
+    });
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
   }
 }
 
@@ -612,6 +735,7 @@ function registerIpc() {
   });
 
   ipcMain.handle('net:get', async (_e, url, opts) => httpGet(url, opts || {}));
+  ipcMain.handle('net:getEpg', async (_e, url, opts) => httpGetEpg(url, opts || {}));
   ipcMain.handle('net:getJson', async (_e, url) => httpGet(url, { json: true }));
 
   /**
@@ -672,6 +796,18 @@ function registerIpc() {
     }
     if (!Array.isArray(data.sources)) {
       return { ok: false, error: 'Este arquivo não é um backup do BishopTV: não há listas nele.' };
+    }
+    const sourceIds = new Set();
+    const validSources = data.sources.every((source) => {
+      if (!source || typeof source !== 'object' || Array.isArray(source) ||
+          !['file', 'url', 'xtream'].includes(source.type) ||
+          typeof source.id !== 'string' || !/^[a-z0-9_-]{1,64}$/i.test(source.id) ||
+          sourceIds.has(source.id)) return false;
+      sourceIds.add(source.id);
+      return true;
+    });
+    if (!validSources) {
+      return { ok: false, error: 'Este backup contém fontes inválidas ou identificadores duplicados.' };
     }
     await writeQueue;
     await fsp.copyFile(storePath(), path.join(backupDir(), `store-antes-de-importar-${stamp()}.json`)).catch(() => {});
