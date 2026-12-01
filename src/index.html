@@ -393,10 +393,13 @@
       <div class="setting desktop-only">
         <div>
           <strong>Player externo</strong>
-          <p class="muted">Para o que o app não toca sozinho: arquivos .mkv e áudio Dolby (AC3/E-AC3). Vazio = detectar VLC ou mpv.</p>
+          <p class="muted">Para o que o app não toca sozinho: arquivos .mkv e áudio Dolby (AC3/E-AC3). Se você não escolher um, o app procura o VLC ou o mpv.</p>
           <p class="muted" id="extPlayerInfo"></p>
         </div>
-        <input type="text" id="setExtPlayer" class="mini-input wide" spellcheck="false" placeholder="C:\Program Files\VideoLAN\VLC\vlc.exe">
+        <div class="setting-ctl">
+          <button class="btn btn-ghost sm" id="chooseExtPlayerBtn">Escolher…</button>
+          <button class="btn btn-ghost sm hidden" id="autoExtPlayerBtn">Detectar</button>
+        </div>
       </div>
 
       <div class="setting desktop-only">

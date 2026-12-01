@@ -705,12 +705,13 @@ const App = {
 
     // --- player externo (só no PC) ---
     if (window.bishop.externalPlayer) {
-      $('#setExtPlayer').addEventListener('change', async (e) => {
-        Store.set('externalPlayer', e.target.value.trim().replace(/^"|"$/g, ''));
-        // O main lê o caminho do arquivo de configuração: grava já.
-        await Store.saveNow();
+      const change = async (action) => {
+        const res = await action();
+        if (!res.ok && !res.canceled) U.toast(res.error, 'warn', 7000);
         UI.renderExtPlayerInfo();
-      });
+      };
+      $('#chooseExtPlayerBtn').onclick = () => change(window.bishop.externalPlayer.choose);
+      $('#autoExtPlayerBtn').onclick = () => change(window.bishop.externalPlayer.reset);
     } else {
       $$('.desktop-only').forEach((el) => el.classList.add('hidden'));
     }

@@ -230,7 +230,13 @@ async function loadApprovedFiles(saved) {
     const list = JSON.parse(await readText(approvedPath()));
     if (!Array.isArray(list)) throw new Error('conteúdo inesperado');
     approvedFiles = new Set(list);
-  } catch {
+  } catch (err) {
+    // Se o arquivo existir mas não abrir, nada fica autorizado: recriá-lo a
+    // partir da configuração deixaria o renderer escolher o que ler.
+    if (err.code !== 'ENOENT') {
+      console.error('[seguranca] arquivos autorizados ilegíveis; as listas locais precisam ser adicionadas de novo:', err.message);
+      return;
+    }
     // Primeira abertura com esta proteção: vale o que já estava cadastrado.
     const sources = Array.isArray(saved.sources) ? saved.sources : [];
     await approveFiles(sources.filter((s) => s && s.type === 'file').map((s) => s.path), true);
@@ -714,9 +720,75 @@ async function httpGetEpg(value, { timeout = 180000 } = {}) {
  *
  * O Chromium não toca .mkv nem áudio AC3/E-AC3 (Dolby) — o vídeo abre mudo ou
  * nem abre. VLC e mpv tocam tudo isso; o app só os chama com a URL e o mesmo
- * User-Agent. O caminho vem da configuração gravada em disco, nunca do
- * renderer, para que nenhuma página consiga mandar executar outro programa.
+ * User-Agent.
+ *
+ * O renderer não escolhe o programa: o caminho só muda na janela de seleção do
+ * sistema (player:choose) e fica num arquivo próprio, gravado apenas aqui. Ele
+ * não pode voltar para a configuração, que o renderer grava e que um backup
+ * importado substitui.
  * ------------------------------------------------------------------ */
+const externalPlayerFile = () => path.join(app.getPath('userData'), 'external-player.json');
+
+// `path`: o player escolhido ('' = detectar). `ignored`: o da configuração
+// antiga que não foi aproveitado, só para avisar o usuário.
+let externalPlayer = { path: '', ignored: '' };
+
+async function saveExternalPlayer(value) {
+  await writeText(externalPlayerFile(), JSON.stringify(value));
+  externalPlayer = value;
+}
+
+/** O que uma configuração antiga pode indicar: só VLC ou mpv, num disco local. */
+function isLegacyPlayer(file) {
+  const names = process.platform === 'win32'
+    ? /^(vlc|vlcportable|mpv|mpvnet)\.exe$/i
+    : /^(vlc|mpv|org\.videolan\.VLC)$/i;
+  return path.isAbsolute(file) && !/^[\\/]{2}/.test(file) && names.test(path.basename(file));
+}
+
+async function loadExternalPlayer(saved) {
+  try {
+    const data = JSON.parse(await readText(externalPlayerFile()));
+    externalPlayer = {
+      path: typeof data.path === 'string' ? data.path : '',
+      ignored: typeof data.ignored === 'string' ? data.ignored : ''
+    };
+  } catch (err) {
+    // Só na primeira abertura com esta proteção. Se o arquivo existir mas não
+    // abrir, o player volta a ser detectado: ler a configuração de novo
+    // deixaria o renderer escolher o programa.
+    if (err.code !== 'ENOENT') {
+      console.error('[player] escolha do player ilegível; usando a detecção automática:', err.message);
+      return;
+    }
+    const legacy = String((saved.settings && saved.settings.externalPlayer) || '').trim();
+    await saveExternalPlayer(isLegacyPlayer(legacy) ? { path: legacy, ignored: '' } : { path: '', ignored: legacy })
+      .catch((e) => console.error('[player] não foi possível gravar a escolha do player:', e.message));
+  }
+}
+
+/** Abre a janela do sistema para o usuário escolher o programa. */
+async function chooseExternalPlayer() {
+  const win = process.platform === 'win32';
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Selecionar player externo (VLC ou mpv)',
+    properties: ['openFile'],
+    ...(win ? { filters: [{ name: 'Programas', extensions: ['exe'] }] } : {})
+  });
+  if (res.canceled || !res.filePaths.length) return { ok: false, canceled: true };
+  const file = res.filePaths[0];
+  // Um .bat ou .cmd interpretaria o título e o endereço do stream como comandos.
+  if (win && !/\.exe$/i.test(file)) return { ok: false, error: 'Selecione um programa (.exe).' };
+  const st = await fsp.stat(file).catch(() => null);
+  if (!st || !st.isFile()) return { ok: false, error: 'O arquivo selecionado não é um programa.' };
+  try {
+    await saveExternalPlayer({ path: file, ignored: '' });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `Não foi possível salvar a escolha: ${err.message || err}` };
+  }
+}
+
 function externalPlayerCandidates() {
   const list = [];
   if (process.platform === 'win32') {
@@ -737,11 +809,10 @@ function externalPlayerCandidates() {
 }
 
 async function findExternalPlayer() {
-  const saved = await readStore();
-  const custom = saved && saved.settings && String(saved.settings.externalPlayer || '').trim();
+  const custom = externalPlayer.path;
   if (custom) {
     try { await fsp.access(custom); return { path: custom, custom: true }; } catch {
-      return { path: null, error: `O player configurado não foi encontrado: ${custom}` };
+      return { path: null, custom: true, error: `O player configurado não foi encontrado: ${custom}` };
     }
   }
   for (const p of externalPlayerCandidates()) {
@@ -761,8 +832,8 @@ async function openExternal({ url, title, userAgent, referer } = {}) {
   if (!found.path) {
     return {
       ok: false,
-      error: found.error || 'Nenhum player externo encontrado. Instale o VLC (videolan.org) ou informe o ' +
-        'caminho do player em Configurações.'
+      error: found.error || 'Nenhum player externo encontrado. Instale o VLC (videolan.org) ou escolha o ' +
+        'player em Configurações.'
     };
   }
   const ua = String(userAgent || currentUA);
@@ -875,8 +946,20 @@ function registerIpc() {
   ipcMain.handle('player:external', async (_e, opts) => openExternal(opts || {}));
   ipcMain.handle('player:detectExternal', async () => {
     const found = await findExternalPlayer();
-    return found.path ? { ok: true, path: found.path, name: externalPlayerName(found.path), custom: found.custom }
-      : { ok: false, error: found.error || '' };
+    const notice = externalPlayer.ignored
+      ? `Por segurança, escolha de novo o player que você usava: ${externalPlayer.ignored}` : '';
+    return found.path ? { ok: true, path: found.path, name: externalPlayerName(found.path), custom: found.custom, notice }
+      : { ok: false, custom: !!found.custom, error: found.error || '', notice };
+  });
+  // Nenhum dos dois recebe dados do renderer.
+  ipcMain.handle('player:choose', () => chooseExternalPlayer());
+  ipcMain.handle('player:reset', async () => {
+    try {
+      await saveExternalPlayer({ path: '', ignored: '' });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: `Não foi possível salvar a escolha: ${err.message || err}` };
+    }
   });
 
   ipcMain.handle('store:read', async () => readStore());
@@ -1050,6 +1133,7 @@ if (!gotLock) {
     await dailyBackup();
     await sealLegacyFiles(saved, wasSealed);
     await loadApprovedFiles(saved);
+    await loadExternalPlayer(saved);
     if (saved && saved.settings && saved.settings.userAgent) currentUA = saved.settings.userAgent;
     // A rede já precisou do DNS alternativo antes: liga desde o início, para
     // que listas em cache e streams abram sem esperar uma falha primeiro.

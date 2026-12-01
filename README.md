@@ -283,7 +283,10 @@ Android ou o media3, veja se ainda são necessários.
 **Arquivos `.mkv`** podem não tocar, e áudio Dolby (AC3/E-AC3) sai mudo: o Chromium não suporta
 nenhum dos dois. `.mp4`, `.ts`, `.m3u8` e `.webm` funcionam. Para os outros, use **Abrir no
 VLC/mpv** (no player ou no botão direito do item); o app detecta o VLC e o mpv nos locais de
-instalação padrão, ou usa o caminho informado em Configurações.
+instalação padrão, ou usa o programa escolhido em Configurações. Essa escolha só pode ser feita na
+janela de seleção do sistema e não vai nos backups: assim, nem a interface nem um backup de
+terceiros conseguem fazer o app abrir outro programa. Ao atualizar, um VLC ou mpv já configurado num
+disco local continua valendo; outros players precisam ser escolhidos de novo.
 
 **Novas tentativas.** Chamadas à API e downloads que falham por erro passageiro (5xx, 429,
 conexão derrubada, tempo esgotado em chamada curta) são repetidos duas vezes, após 1s e 3s.

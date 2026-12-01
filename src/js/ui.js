@@ -1011,7 +1011,6 @@ const UI = {
       : 'Endereço XMLTV do guia (http://…)';
     this.renderEpgStatus();
     if (window.bishop.externalPlayer) {
-      $('#setExtPlayer').value = Store.get('externalPlayer') || '';
       this.renderExtPlayerInfo();
     }
     this.renderHidden();
@@ -1033,10 +1032,12 @@ const UI = {
   async renderExtPlayerInfo() {
     const box = $('#extPlayerInfo');
     const res = await window.bishop.externalPlayer.detect();
-    box.textContent = res.ok
+    const status = res.ok
       ? `Usando ${res.name}: ${res.path}`
-      : (res.error || 'Nenhum player encontrado. Instale o VLC (videolan.org) ou o mpv, ou informe o caminho do .exe.');
-    box.classList.toggle('warn', !res.ok);
+      : (res.error || 'Nenhum player encontrado. Instale o VLC (videolan.org) ou o mpv, ou escolha o programa.');
+    box.textContent = [res.notice, status].filter(Boolean).join(' — ');
+    box.classList.toggle('warn', !res.ok || !!res.notice);
+    $('#autoExtPlayerBtn').classList.toggle('hidden', !res.custom && !res.notice);
   },
 
   renderHidden() {

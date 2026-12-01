@@ -30,7 +30,10 @@ contextBridge.exposeInMainWorld('bishop', {
   // VLC/mpv para o que o Chromium não toca (MKV, áudio AC3/E-AC3).
   externalPlayer: {
     open: (opts) => ipcRenderer.invoke('player:external', opts),
-    detect: () => ipcRenderer.invoke('player:detectExternal')
+    detect: () => ipcRenderer.invoke('player:detectExternal'),
+    // Sem parâmetros: o programa só é escolhido na janela do sistema.
+    choose: () => ipcRenderer.invoke('player:choose'),
+    reset: () => ipcRenderer.invoke('player:reset')
   },
   // Avisa quando o app passou a usar o DNS do Google/Cloudflare.
   onDnsFallback: (cb) => ipcRenderer.on('net:dnsFallback', () => cb()),

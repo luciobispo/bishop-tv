@@ -29,7 +29,6 @@ const Store = {
       epg: true,              // guia de programação
       audioLang: '',          // idioma preferido do áudio ('' = o do stream)
       subLang: 'off',         // legendas preferidas ('off' = desligadas)
-      externalPlayer: '',     // caminho do VLC/mpv ('' = detectar)
       sort: { live: 'default', movie: 'default', series: 'default' }
     }
   },
@@ -42,6 +41,8 @@ const Store = {
         ...saved,
         settings: { ...this.data.settings, ...(saved.settings || {}) }
       };
+      // O caminho do player agora fica só no main (ver main.js, "Player externo").
+      delete this.data.settings.externalPlayer;
       this.data.settings.sort = { live: 'default', movie: 'default', series: 'default', ...(this.data.settings.sort || {}) };
     }
     this.data.sources = this.data.sources || [];
