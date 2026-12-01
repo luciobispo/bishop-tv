@@ -59,6 +59,11 @@ dependencies {
     // Rede do app (listas e player) com DNS de fallback via DoH — ver FallbackDns.
     implementation "androidx.media3:media3-datasource-okhttp:$media3Version"
     implementation "com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0"
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android") {
+            because "GHSA-xxph-c9ww-hj94; o media3 ainda pede a 33.3.1"
+        }
+    }
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"

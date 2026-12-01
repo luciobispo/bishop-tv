@@ -4,3 +4,13 @@ out
 .git
 *.log
 listas
+# Chave de assinatura do Android e a senha dela nunca podem ir para a imagem.
+**/*.jks
+**/*.keystore
+**/keystore.properties
+**/.env*
+# O container só usa o app desktop.
+android
+release
+build
+.vscode

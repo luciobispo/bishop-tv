@@ -728,7 +728,7 @@ const Player = {
       b.dataset.idx = i;
       const info = it.group || '';
       b.innerHTML =
-        (it.logo ? `<img src="${U.esc(it.logo)}" loading="lazy" onerror="this.style.visibility='hidden'">`
+        (it.logo ? `<img src="${U.esc(it.logo)}" data-hide-broken loading="lazy">`
                  : `<span style="width:44px"></span>`) +
         `<span style="min-width:0"><span class="zi-name">${U.esc(it.title || it.name)}</span>` +
         `<div class="zi-grp">${U.esc(info)}</div></span>`;

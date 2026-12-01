@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, session, shell, powerSaveBlocker, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, session, shell, powerSaveBlocker, net, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -8,6 +8,7 @@ const dns = require('dns').promises;
 const nodeNet = require('net');
 const nodeHttp = require('http');
 const nodeHttps = require('https');
+const { webUrl, isCacheKey, canSeal, readText, writeText, isFileSealed, sealFile } = require('./security');
 
 const isDev = process.argv.includes('--dev');
 
@@ -55,6 +56,9 @@ async function migrateLegacyStore() {
  *   - a cada dia de uso fica uma cópia em backups/ (as 10 mais recentes);
  *   - arquivo ilegível é recuperado do .bak ou do backup mais novo, e o
  *     original vai para backups/ em vez de ser sobrescrito.
+ *
+ * Tudo é gravado cifrado (ver security.js). Os backups só abrem neste
+ * computador, com este usuário; para levar a outro, use "Exportar".
  * ------------------------------------------------------------------ */
 const backupDir = () => path.join(app.getPath('userData'), 'backups');
 const BACKUPS_KEPT = 10;
@@ -63,8 +67,7 @@ const BACKUPS_KEPT = 10;
 let storeStatus = { state: 'ok' };
 
 async function readJson(file) {
-  const raw = await fsp.readFile(file, 'utf8');
-  const data = JSON.parse(raw);
+  const data = JSON.parse(await readText(file));
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('conteúdo inesperado');
   return data;
 }
@@ -109,7 +112,7 @@ async function readStore() {
       const data = await readJson(c.file);
       // Guarda o arquivo estragado antes de qualquer gravação substituí-lo.
       if (raw) await quarantineStore();
-      await fsp.writeFile(storePath(), JSON.stringify(data, null, 2), 'utf8');
+      await writeText(storePath(), JSON.stringify(data, null, 2));
       storeStatus = { state: 'recovered', from: c.label, sources: (data.sources || []).length, missing: !raw };
       console.log(`[store] configuração recuperada de ${c.label}`);
       return data;
@@ -118,8 +121,10 @@ async function readStore() {
 
   if (raw) {
     await quarantineStore();
-    storeStatus = { state: 'failed' };
-  } else {
+    storeStatus = { state: 'failed', undecryptable: raw.code === 'EDECRYPT' };
+  } else if (storeStatus.state !== 'failed') {
+    // Depois de uma falha o arquivo não existe mais (foi para backups/) e esta
+    // leitura se repete: o aviso da falha não pode virar "primeira abertura".
     storeStatus = { state: 'fresh' };
   }
   return {};
@@ -151,11 +156,9 @@ async function dailyBackup() {
 let writeQueue = Promise.resolve();
 function writeStore(data) {
   writeQueue = writeQueue.then(async () => {
-    const tmp = storePath() + '.tmp';
-    await fsp.writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
     // A versão anterior vira .bak antes de ser substituída.
     await fsp.copyFile(storePath(), storePath() + '.bak').catch(() => {});
-    await fsp.rename(tmp, storePath());
+    await writeText(storePath(), JSON.stringify(data, null, 2));
   }).catch((err) => console.error('[store]', err));
   return writeQueue;
 }
@@ -169,6 +172,81 @@ const cacheDir = () => path.join(app.getPath('userData'), 'lists-cache');
 
 async function ensureCacheDir() {
   await fsp.mkdir(cacheDir(), { recursive: true });
+}
+
+function cacheFile(key) {
+  if (!isCacheKey(key)) throw new Error('Chave de cache inválida.');
+  return path.join(cacheDir(), key + '.json');
+}
+
+/**
+ * Cifra o que versões anteriores deixaram em texto puro.
+ *
+ * Na primeira abertura só a configuração é cifrada; .bak, backups e cache
+ * ficam para a seguinte. O Chromium pode demorar a gravar a chave em disco: se
+ * o app cair antes disso, o que já estiver cifrado não abre mais. Conseguir ler
+ * a configuração cifrada em outra abertura prova que a chave foi salva; até lá,
+ * os backups em texto puro são o que permite recuperar as listas.
+ *
+ * `wasSealed`: a configuração já estava cifrada quando o app abriu.
+ */
+async function sealLegacyFiles(saved, wasSealed) {
+  if (!(await canSeal())) return;
+  if (!wasSealed) {
+    if (Object.keys(saved).length) await writeStore(saved);
+    return;
+  }
+  if (storeStatus.state !== 'ok') return;
+  const files = [storePath() + '.bak'];
+  for (const b of await listBackups()) if (b.name.startsWith('store-')) files.push(b.file);
+  for (const n of await fsp.readdir(cacheDir()).catch(() => [])) {
+    if (n.endsWith('.json')) files.push(path.join(cacheDir(), n));
+  }
+  for (const file of files) {
+    await sealFile(file).catch((err) => {
+      if (err.code !== 'ENOENT') console.error('[seguranca] não foi possível cifrar', path.basename(file), err.message);
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Listas locais que o renderer pode ler
+ *
+ * fs:readFile só abre arquivos que o usuário escolheu: no seletor, arrastando
+ * para a janela ou importando um backup. A relação fica num arquivo próprio, e
+ * não na configuração, porque a configuração é gravada pelo renderer.
+ * ------------------------------------------------------------------ */
+const approvedPath = () => path.join(app.getPath('userData'), 'approved-files.json');
+const LIST_EXT = /\.(m3u8?|txt)$/i;
+let approvedFiles = new Set();
+
+function fileId(file) {
+  const full = path.resolve(file);
+  return process.platform === 'win32' ? full.toLowerCase() : full;
+}
+
+async function loadApprovedFiles(saved) {
+  try {
+    const list = JSON.parse(await readText(approvedPath()));
+    if (!Array.isArray(list)) throw new Error('conteúdo inesperado');
+    approvedFiles = new Set(list);
+  } catch {
+    // Primeira abertura com esta proteção: vale o que já estava cadastrado.
+    const sources = Array.isArray(saved.sources) ? saved.sources : [];
+    await approveFiles(sources.filter((s) => s && s.type === 'file').map((s) => s.path), true);
+  }
+}
+
+let approvedQueue = Promise.resolve();
+function approveFiles(files, forceSave = false) {
+  const before = approvedFiles.size;
+  for (const f of files) if (typeof f === 'string' && f) approvedFiles.add(fileId(f));
+  if (forceSave || approvedFiles.size !== before) {
+    approvedQueue = approvedQueue
+      .then(() => writeText(approvedPath(), JSON.stringify([...approvedFiles])))
+      .catch((err) => console.error('[seguranca] arquivos aprovados:', err.message));
+  }
+  return approvedQueue;
 }
 
 /* ------------------------------------------------------------------ *
@@ -189,10 +267,11 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       // Necessario para tocar streams de servidores IPTV que nao enviam
-      // cabecalhos CORS. O app so carrega conteudo local, entao o risco
-      // fica restrito ao que o proprio usuario adiciona como fonte.
+      // cabecalhos CORS. O app so carrega paginas locais: a navegacao para
+      // fora e bloqueada abaixo, e a CSP do index.html so aceita scripts do
+      // proprio app e nao deixa fetch() ler file://.
       webSecurity: false,
       backgroundThrottling: false
     }
@@ -207,9 +286,8 @@ function createWindow() {
 
   if (isDev) {
     // Espelha o console do renderer no terminal durante o desenvolvimento.
-    mainWindow.webContents.on('console-message', (_e, level, message, line, source) => {
-      const tag = ['LOG', 'WARN', 'ERROR', 'DEBUG'][level] || 'LOG';
-      console.log(`[renderer:${tag}] ${message}  (${String(source).split('/').pop()}:${line})`);
+    mainWindow.webContents.on('console-message', ({ level, message, lineNumber, sourceId }) => {
+      console.log(`[renderer:${level}] ${message}  (${String(sourceId).split('/').pop()}:${lineNumber})`);
     });
   }
 
@@ -229,16 +307,41 @@ function createWindow() {
   mainWindow.on('leave-full-screen', sendState);
 
   // Links externos abrem no navegador do sistema
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+  const wc = mainWindow.webContents;
+  wc.setWindowOpenHandler(({ url }) => {
+    openInBrowser(url);
     return { action: 'deny' };
   });
+
+  // Outra página nesta janela herdaria o preload e, com ele, as APIs do app.
+  const blockNavigation = (e) => {
+    if (e.url.split('#')[0] !== wc.getURL().split('#')[0]) e.preventDefault();
+  };
+  wc.on('will-navigate', blockNavigation);
+  wc.on('will-redirect', blockNavigation);
+}
+
+/**
+ * Só http(s): o sistema abre outros esquemas (file:, ms-msdt:, search-ms:…)
+ * com programas instalados, e um link de uma lista não pode escolher qual.
+ */
+function openInBrowser(value) {
+  const url = webUrl(value);
+  if (!url) return false;
+  shell.openExternal(url).catch((err) => console.error('[link]', err.message));
+  return true;
 }
 
 /* ------------------------------------------------------------------ *
  * User-Agent / cabecalhos nos requests de midia
  * ------------------------------------------------------------------ */
 let currentUA = DEFAULT_UA;
+
+/** O app não usa câmera, microfone, localização etc.; por padrão o Electron libera tudo. */
+function denyPermissions() {
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+}
 
 function installRequestHooks() {
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
@@ -286,12 +389,16 @@ const NET_ERRORS = {
   ERR_EMPTY_RESPONSE: 'o servidor "{host}" respondeu vazio',
   ERR_TOO_MANY_REDIRECTS: 'o servidor "{host}" entrou em um ciclo de redirecionamentos',
   ERR_SSL_PROTOCOL_ERROR: 'falha na conexão segura com "{host}" — tente trocar https:// por http://',
-  ERR_CERT_AUTHORITY_INVALID: 'o certificado de "{host}" não é confiável',
-  ERR_CERT_DATE_INVALID: 'o certificado de "{host}" está vencido',
+  ERR_CERT_AUTHORITY_INVALID: 'o certificado de "{host}" não é confiável (autoassinado ou de emissor desconhecido)',
+  ERR_CERT_DATE_INVALID: 'o certificado de "{host}" está vencido ou a data deste computador está errada',
+  ERR_CERT_COMMON_NAME_INVALID: 'o certificado apresentado não pertence a "{host}"',
   ERR_BLOCKED_BY_CLIENT: 'a conexão foi bloqueada (antivírus, firewall ou extensão)',
   ERR_UNSAFE_PORT: 'a porta usada por "{host}" é bloqueada pelo Chromium por segurança (ex.: 6000, 6665–6669) — peça outra porta ao provedor',
   ERR_NETWORK_CHANGED: 'a rede mudou durante a conexão'
 };
+
+const CERT_HELP = ' A conexão foi bloqueada para proteger seu usuário e senha — peça ao provedor um ' +
+  'endereço com certificado válido.';
 
 /**
  * Identifica o formato pelos primeiros bytes. O content-type e a extensão
@@ -359,7 +466,11 @@ function describeNetError(err, url) {
       msg += ' Provedores de IPTV trocam de domínio com frequência — confira a URL com quem ' +
              'fornece a lista e veja se ela não mudou de endereço.';
     }
+    if (code.startsWith('ERR_CERT_')) msg += CERT_HELP;
     return msg;
+  }
+  if (code && code.startsWith('ERR_CERT_')) {
+    return `Não foi possível conectar: o certificado de "${hostOf(url)}" foi recusado (${code}).` + CERT_HELP;
   }
   return raw || 'Falha desconhecida na conexão.';
 }
@@ -400,8 +511,8 @@ function isDnsFailure(err) {
  * HTTP helper (processo main -> sem CORS)
  *
  * Usa net.fetch (pilha do Chromium) em vez do fetch do Node: assim os
- * hooks de webRequest e o tratamento de certificados autoassinados
- * valem também para as chamadas da API Xtream.
+ * hooks de webRequest e a validação de certificados do Chromium valem
+ * também para as chamadas da API Xtream.
  * ------------------------------------------------------------------ */
 /**
  * Painéis IPTV sobrecarregados costumam falhar na primeira tentativa e
@@ -569,7 +680,11 @@ async function httpGetEpg(value, { timeout = 180000 } = {}) {
     return await new Promise((resolve) => {
       const request = (url.protocol === 'https:' ? nodeHttps : nodeHttp).request(url, {
         headers: { 'User-Agent': currentUA, 'Accept': '*/*' },
-        lookup: (_hostname, _options, callback) => callback(null, address.address, address.family)
+        // Conecta só no endereço já validado. O Node pede uma lista (all: true)
+        // quando pode escolher entre IPv4 e IPv6.
+        lookup: (_hostname, options, callback) => (options.all
+          ? callback(null, [address])
+          : callback(null, address.address, address.family))
       }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400) {
           res.resume();
@@ -719,13 +834,23 @@ function registerIpc() {
     const file = res.filePaths[0];
     try {
       const data = await fsp.readFile(file, 'utf8');
+      await approveFiles([file]);
       return { ok: true, data, path: file, name: path.basename(file) };
     } catch (err) {
       return { ok: false, error: String(err.message || err) };
     }
   });
 
+  // Enviado pelo preload, não pela página: o caminho vem de um File real,
+  // arrastado pelo usuário (webUtils.getPathForFile).
+  ipcMain.on('fs:approveDropped', (_e, filePath) => {
+    if (typeof filePath === 'string' && LIST_EXT.test(filePath)) approveFiles([filePath]);
+  });
+
   ipcMain.handle('fs:readFile', async (_e, filePath) => {
+    if (typeof filePath !== 'string' || !approvedFiles.has(fileId(filePath))) {
+      return { ok: false, error: 'Este arquivo ainda não foi autorizado. Adicione a lista de novo em Fontes.' };
+    }
     try {
       const data = await fsp.readFile(filePath, 'utf8');
       return { ok: true, data, name: path.basename(filePath) };
@@ -768,7 +893,8 @@ function registerIpc() {
     });
     if (res.canceled || !res.filePath) return { ok: false, canceled: true };
     try {
-      await fsp.copyFile(storePath(), res.filePath);
+      // Sem cifragem, para poder ser importado em outro computador.
+      await fsp.writeFile(res.filePath, JSON.stringify(await readJson(storePath()), null, 2), { mode: 0o600 });
       return { ok: true, path: res.filePath };
     } catch (err) {
       return { ok: false, error: String(err.message || err) };
@@ -812,6 +938,11 @@ function registerIpc() {
     await writeQueue;
     await fsp.copyFile(storePath(), path.join(backupDir(), `store-antes-de-importar-${stamp()}.json`)).catch(() => {});
     await writeStore(data);
+    // Só listas em discos locais: abrir um caminho de rede vindo de um backup
+    // de terceiros enviaria as credenciais do Windows àquele servidor.
+    await approveFiles(data.sources
+      .filter((s) => s.type === 'file' && typeof s.path === 'string' && LIST_EXT.test(s.path) && !/^[\\/]{2}/.test(s.path))
+      .map((s) => s.path));
     return { ok: true, sources: data.sources.length };
   });
 
@@ -823,9 +954,7 @@ function registerIpc() {
 
   ipcMain.handle('cache:write', async (_e, key, payload) => {
     try {
-      await ensureCacheDir();
-      const file = path.join(cacheDir(), key + '.json');
-      await fsp.writeFile(file, JSON.stringify(payload), 'utf8');
+      await writeText(cacheFile(key), JSON.stringify(payload));
       return { ok: true };
     } catch (err) {
       return { ok: false, error: String(err.message || err) };
@@ -834,9 +963,7 @@ function registerIpc() {
 
   ipcMain.handle('cache:read', async (_e, key) => {
     try {
-      const file = path.join(cacheDir(), key + '.json');
-      const raw = await fsp.readFile(file, 'utf8');
-      return { ok: true, data: JSON.parse(raw) };
+      return { ok: true, data: JSON.parse(await readText(cacheFile(key))) };
     } catch {
       return { ok: false };
     }
@@ -891,9 +1018,10 @@ function registerIpc() {
     node: process.versions.node
   }));
 
-  ipcMain.handle('shell:openExternal', (_e, url) => {
-    if (/^https?:\/\//i.test(url)) shell.openExternal(url);
-    return { ok: true };
+  ipcMain.handle('shell:openExternal', (_e, url) => ({ ok: openInBrowser(url) }));
+  ipcMain.handle('clipboard:writeText', async (_e, text) => {
+    await clipboard.writeText(String(text || ''));
+    return true;
   });
 }
 
@@ -902,7 +1030,6 @@ function registerIpc() {
  * ------------------------------------------------------------------ */
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-features', 'OutOfBlinkCors,BlockInsecurePrivateNetworkRequests');
-app.commandLine.appendSwitch('ignore-certificate-errors');
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -918,13 +1045,17 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     await ensureCacheDir().catch(() => {});
     await migrateLegacyStore();
+    const wasSealed = await isFileSealed(storePath()).catch(() => false);
     const saved = await readStore();
     await dailyBackup();
+    await sealLegacyFiles(saved, wasSealed);
+    await loadApprovedFiles(saved);
     if (saved && saved.settings && saved.settings.userAgent) currentUA = saved.settings.userAgent;
     // A rede já precisou do DNS alternativo antes: liga desde o início, para
     // que listas em cache e streams abram sem esperar uma falha primeiro.
     if (saved && saved.settings && saved.settings.dnsFallback) await enableDoh();
     installRequestHooks();
+    denyPermissions();
     registerIpc();
     createWindow();
 
@@ -937,9 +1068,3 @@ if (!gotLock) {
     if (process.platform !== 'darwin') app.quit();
   });
 }
-
-// Certificados autoassinados sao comuns em paineis IPTV.
-app.on('certificate-error', (event, _wc, _url, _err, _cert, callback) => {
-  event.preventDefault();
-  callback(true);
-});

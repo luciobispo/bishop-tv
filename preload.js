@@ -1,30 +1,26 @@
 'use strict';
 
-const { contextBridge, ipcRenderer, webUtils, clipboard } = require('electron');
-const path = require('path');
-const { pathToFileURL } = require('url');
-
-/**
- * Caminhos dos players embutidos, resolvidos a partir de node_modules.
- * Precisa ser uma URL file:// — um caminho Windows cru ("C:\...") usado como
- * src de <script> é lido pelo parser como o esquema "c:" e nunca carrega.
- */
-function libPath(...parts) {
-  return pathToFileURL(path.join(__dirname, 'node_modules', ...parts)).href;
-}
+// O preload roda no sandbox: só o módulo "electron" está disponível aqui.
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('bishop', {
+  // Players embutidos, relativos a src/index.html.
   libs: {
-    hls: libPath('hls.js', 'dist', 'hls.min.js'),
-    mpegts: libPath('mpegts.js', 'dist', 'mpegts.js')
+    hls: '../node_modules/hls.js/dist/hls.min.js',
+    mpegts: '../node_modules/mpegts.js/dist/mpegts.js'
   },
 
   pickM3U: () => ipcRenderer.invoke('dialog:pickM3U'),
   readFile: (p) => ipcRenderer.invoke('fs:readFile', p),
 
-  // File.path deixou de existir no Electron 33; este é o caminho oficial.
+  // Só um File real (arrastado ou escolhido) tem caminho: a página não
+  // consegue forjar um. Por isso é aqui que a leitura dele é autorizada.
   pathForFile: (file) => {
-    try { return webUtils.getPathForFile(file); } catch { return ''; }
+    try {
+      const filePath = webUtils.getPathForFile(file);
+      if (filePath) ipcRenderer.send('fs:approveDropped', filePath);
+      return filePath;
+    } catch { return ''; }
   },
 
   get: (url, opts) => ipcRenderer.invoke('net:get', url, opts),
@@ -56,7 +52,7 @@ contextBridge.exposeInMainWorld('bishop', {
   },
 
   // A área de transferência do Electron não depende de foco nem de permissão.
-  copyText: (text) => { clipboard.writeText(String(text || '')); return true; },
+  copyText: (text) => ipcRenderer.invoke('clipboard:writeText', text),
 
   setUserAgent: (ua) => ipcRenderer.invoke('config:setUserAgent', ua),
   keepAwake: (on) => ipcRenderer.invoke('power:keepAwake', on),

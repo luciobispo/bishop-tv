@@ -137,7 +137,7 @@ const UI = {
     const full = thumb !== item.logo ? ` data-full="${U.esc(item.logo)}"` : '';
     const art = `<div class="card-fallback">${title}</div>` + (thumb
       // Sem src é uma capa solta de propósito (ver _trackImages), não um erro.
-      ? `<img class="card-img" src="${U.esc(thumb)}"${full} loading="lazy" decoding="async" alt="" onload="UI.imgLoad(this)" onerror="UI.imgError(this)">`
+      ? `<img class="card-img" src="${U.esc(thumb)}"${full} loading="lazy" decoding="async" alt="">`
       : '');
 
     return `
@@ -160,6 +160,21 @@ const UI = {
    * episódio, sem o título escrito. Imagem deitada num cartão de pôster
    * deixa o nome sempre visível, não só com o foco.
    */
+  /**
+   * A CSP bloqueia onload=/onerror= no HTML. Os eventos de imagem não sobem
+   * pela árvore, então são ouvidos no document, na fase de captura.
+   */
+  bindImages() {
+    document.addEventListener('load', ({ target }) => {
+      if (target instanceof HTMLImageElement && target.classList.contains('card-img')) this.imgLoad(target);
+    }, true);
+    document.addEventListener('error', ({ target }) => {
+      if (!(target instanceof HTMLImageElement)) return;
+      if (target.classList.contains('card-img')) this.imgError(target);
+      else if ('hideBroken' in target.dataset) target.style.visibility = 'hidden';
+    }, true);
+  },
+
   imgLoad(img) {
     const card = img.parentNode;
     if (card && card.classList.contains('card-poster') && img.naturalWidth > img.naturalHeight) {
@@ -683,7 +698,7 @@ const UI = {
         <div class="ep-item ${seen ? 'seen' : ''}" data-ep="${U.esc(String(ep.key))}" data-season="${U.esc(String(seasonNum))}">
           <div class="ep-num">${seen ? '✓' : (ep.episode || '')}</div>
           <div>${ep.thumb
-            ? `<img class="ep-thumb" src="${U.esc(U.img(ep.thumb, 'w300'))}" loading="lazy" onerror="this.style.visibility='hidden'">`
+            ? `<img class="ep-thumb" src="${U.esc(U.img(ep.thumb, 'w300'))}" data-hide-broken loading="lazy">`
             : '<div class="ep-thumb"></div>'}</div>
           <div style="min-width:0">
             <div class="ep-title">${U.esc(ep.title || ep.name)}${seen ? ' <span class="ep-seen">Assistido</span>' : ''}</div>

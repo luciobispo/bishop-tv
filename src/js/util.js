@@ -188,7 +188,7 @@ const U = {
   /** Copia texto: Electron (preload) → Clipboard API → execCommand (WebView antigo). */
   async copyText(text) {
     try {
-      if (window.bishop && window.bishop.copyText) return !!window.bishop.copyText(text);
+      if (window.bishop && window.bishop.copyText) return !!(await window.bishop.copyText(text));
       if (navigator.clipboard) { await navigator.clipboard.writeText(text); return true; }
     } catch {}
     const ta = U.el('textarea');

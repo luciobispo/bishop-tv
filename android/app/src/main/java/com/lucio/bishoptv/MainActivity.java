@@ -22,6 +22,7 @@ public class MainActivity extends BridgeActivity {
         // Precisa vir antes do super.onCreate: é quando o bridge carrega os plugins.
         registerPlugin(NativePlayerPlugin.class);
         registerPlugin(NativeHttpPlugin.class);
+        registerPlugin(SecureKeyPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Sem isto o WebView ignora o <meta viewport width=1200>: a TV (1080p a

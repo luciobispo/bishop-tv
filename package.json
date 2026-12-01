@@ -23,8 +23,12 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.5.2",
-    "electron": "^33.3.1",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "minimatch@^9.0.0": "^11.0.9",
+    "minimatch@^10.0.0": "^11.0.9"
   },
   "build": {
     "appId": "com.lucio.bishoptv",
@@ -32,6 +36,7 @@
     "files": [
       "main.js",
       "preload.js",
+      "security.js",
       "src/**/*",
       "!src/logo.png",
       "node_modules/hls.js/dist/hls.min.js",

@@ -5,6 +5,7 @@
 
 const App = {
   async init() {
+    UI.bindImages();
     await Store.load();
     this.reportStoreStatus();
     await window.bishop.setUserAgent(Store.get('userAgent'));
@@ -130,9 +131,14 @@ const App = {
     if (!window.bishop.store.status) return;
     const st = await window.bishop.store.status().catch(() => null);
     if (!st) return;
-    if (st.state === 'recovered') {
+    if (st.message) {
+      U.toast(st.message, 'warn', 12000);  // Android: ver android.js
+    } else if (st.state === 'recovered') {
       U.toast(`${st.missing ? 'O arquivo de configuração tinha sumido' : 'O arquivo de configuração estava danificado'}; ` +
         `as listas foram recuperadas de ${st.from} (${st.sources} ${st.sources === 1 ? 'lista' : 'listas'}).`, 'ok', 9000);
+    } else if (st.state === 'failed' && st.undecryptable) {
+      U.toast('A configuração foi cifrada por outro usuário ou computador e não pode ser aberta aqui. Ela foi guardada em ' +
+        'Configurações › Backups; para recuperar as listas, use “Importar” com um backup exportado.', 'warn', 12000);
     } else if (st.state === 'failed') {
       U.toast('O arquivo de configuração estava danificado e não havia backup para recuperar. Ele foi guardado em ' +
         'Configurações › Backups; se tiver um backup exportado, use “Importar”.', 'warn', 12000);
@@ -714,7 +720,7 @@ const App = {
       $('#exportStoreBtn').onclick = async () => {
         await Store.saveNow();
         const res = await window.bishop.store.exportFile();
-        if (res.ok) U.toast(`Backup salvo em ${res.path}`, 'ok', 7000);
+        if (res.ok) U.toast(`Backup salvo em ${res.path}. Ele contém seus usuários e senhas sem cifragem: guarde em local seguro.`, 'ok', 9000);
         else if (!res.canceled) U.toast('Não foi possível exportar: ' + res.error, 'warn');
       };
       $('#importStoreBtn').onclick = async () => {

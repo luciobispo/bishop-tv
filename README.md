@@ -53,6 +53,8 @@ Abra `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`.
 - **Senha do VNC**: `VNC_PASSWORD=... docker compose up -d`. Sem ela, a porta só é publicada em
   `127.0.0.1`.
 - **Resolução**: `SCREEN_RESOLUTION=1920x1080`.
+- **Sem cifragem**: o container não tem chaveiro do sistema, então os dados ficam em texto puro no
+  volume. Quem tem acesso ao Docker desta máquina consegue lê-los.
 
 O noVNC **não transmite áudio**. No Windows 11 com Docker Desktop (WSL2) dá para abrir como
 janela nativa, com som, usando o WSLg:
@@ -199,6 +201,17 @@ antes de escolher o motor, em vez de chutar pela aparência do endereço.
 Tudo (listas, credenciais, favoritos, progresso) fica salvo apenas neste computador, em
 `%APPDATA%/BishopTV/`. O caminho exato aparece no rodapé da tela de Configurações.
 
+Configuração, backups e cache são gravados **cifrados**, com uma chave protegida pelo sistema
+(DPAPI no Windows, Keychain no macOS, libsecret/KWallet no Linux, Android Keystore na TV). Por isso:
+
+- Esses arquivos só abrem neste computador e com este usuário. Para trocar de computador ou
+  reinstalar o sistema, use antes **Configurações › Backup › Exportar**.
+- O arquivo exportado **não é cifrado** e contém usuários e senhas: guarde-o em local seguro.
+- Ao atualizar da 1.0.3 ou anterior, a configuração é cifrada na primeira abertura, e os backups e
+  o cache antigos, na segunda, quando o app já comprovou que a chave foi salva. No Android, o
+  cache antigo é apagado e as listas são baixadas de novo.
+- Se o sistema não oferecer um chaveiro, os dados são gravados em texto puro.
+
 ### Backup e atualização
 
 Para atualizar no Windows, rode o instalador novo por cima do atual — não precisa desinstalar.
@@ -218,7 +231,8 @@ Mesmo assim, o app se protege contra perda de dados:
 > O app se chamava **NeoTV** antes. Como o Electron deriva a pasta de dados do nome do produto,
 > na primeira abertura com o nome novo a configuração antiga (`%APPDATA%/NeoTV/`) é copiada
 > automaticamente — listas, favoritos e histórico continuam lá. A pasta antiga não é apagada;
-> se quiser, remova-a à mão depois de confirmar que está tudo certo.
+> se quiser, remova-a à mão depois de confirmar que está tudo certo. Ela **não é cifrada** e contém
+> usuários e senhas.
 
 ---
 
@@ -226,7 +240,8 @@ Mesmo assim, o app se protege contra perda de dados:
 
 ```
 main.js            processo principal: janela, IPC, HTTP sem CORS, cache em disco
-preload.js         ponte segura entre o renderer e o Node (contextBridge)
+preload.js         ponte segura entre o renderer (no sandbox) e o main (contextBridge)
+security.js        cifragem dos dados e validação de URLs e chaves de cache
 src/index.html     estrutura das telas
 src/css/app.css    tema escuro estilo Netflix
 src/js/util.js     helpers (texto, tempo, DOM, toasts)
@@ -245,15 +260,25 @@ src/js/app.js      inicialização e ligação dos eventos
 ## Notas técnicas
 
 **`webSecurity` está desativado** em `main.js`. Servidores IPTV quase nunca enviam cabeçalhos
-CORS, e sem isso o Chromium recusaria os streams. Como o app só carrega páginas locais, a
-exposição se limita às URLs que você mesmo cadastra — mas vale saber que é uma troca consciente:
-uma lista de origem duvidosa passa a ter mais alcance dentro do processo do renderer do que teria
-num app com a política padrão. Se preferir voltar ao padrão, troque `webSecurity: false` por
+CORS, e sem isso o Chromium recusaria os streams. Para compensar, o renderer roda no sandbox, a
+janela não navega para outras páginas e a CSP de `index.html` só aceita scripts do próprio app e
+impede que `fetch()` leia arquivos do computador. Não use `onclick=`, `onerror=` etc. no HTML: a
+CSP bloqueia. Se preferir voltar ao padrão, troque `webSecurity: false` por
 `true` em `main.js`; os cabeçalhos CORS injetados em `onHeadersReceived` cobrem parte dos casos,
 mas nem todos os provedores vão funcionar.
 
-**Certificados autoassinados** são aceitos (`ignore-certificate-errors`), situação comum em
-painéis IPTV.
+**Certificados inválidos são recusados** (autoassinados, vencidos ou de outro domínio). Aceitá-los
+permitiria que alguém na mesma rede capturasse seu usuário e senha. Se um painel parar de abrir por
+isso, peça ao provedor um endereço com certificado válido. Conexões `http://` continuam
+funcionando, mas não têm nenhuma proteção.
+
+**Arquivos locais**: o app só lê as listas que você escolheu, arrastou para a janela ou importou de
+um backup. Ao importar, listas em pastas de rede precisam ser adicionadas de novo.
+
+**Verificações automáticas**: cada push roda `npm audit` e Semgrep
+(`.github/workflows/security.yml`). Os `overrides` do `package.json` e as `constraints` do Gradle
+fixam versões corrigidas de dependências indiretas; ao atualizar o electron-builder, o plugin do
+Android ou o media3, veja se ainda são necessários.
 
 **Arquivos `.mkv`** podem não tocar, e áudio Dolby (AC3/E-AC3) sai mudo: o Chromium não suporta
 nenhum dos dois. `.mp4`, `.ts`, `.m3u8` e `.webm` funcionam. Para os outros, use **Abrir no

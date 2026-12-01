@@ -4,7 +4,12 @@
 <meta charset="UTF-8">
 <!-- Só o Android usa: layout de ~1200px escalado para a tela, como numa TV. -->
 <meta name="viewport" content="width=1200, user-scalable=no">
-<meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' data: blob: file:; media-src * blob: data:; img-src * data: blob:;">
+<!-- Scripts só do próprio app: nada inline (nem onclick=/onerror=), nada de eval.
+     connect-src não tem file: nem 'self' — no desktop, 'self' é file:// e
+     deixaria o fetch() ler arquivos do computador. No Android o servidor local
+     do Capacitor é http://localhost, já coberto por http:.
+     blob: em worker-src: workers do hls.js e do mpegts.js. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http: https: data: blob:; media-src http: https: data: blob:; connect-src http: https: data: blob:; font-src 'self' data:; worker-src blob:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <title>BishopTV</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
