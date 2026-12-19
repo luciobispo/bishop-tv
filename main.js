@@ -8,6 +8,7 @@ const dns = require('dns').promises;
 const nodeNet = require('net');
 const nodeHttp = require('http');
 const nodeHttps = require('https');
+const zlib = require('zlib');
 const { webUrl, isCacheKey, canSeal, readText, writeText, isFileSealed, sealFile } = require('./security');
 
 const isDev = process.argv.includes('--dev');
@@ -199,14 +200,33 @@ async function sealLegacyFiles(saved, wasSealed) {
   if (storeStatus.state !== 'ok') return;
   const files = [storePath() + '.bak'];
   for (const b of await listBackups()) if (b.name.startsWith('store-')) files.push(b.file);
+  for (const file of files) await trySeal(file);
+}
+
+/**
+ * O cache pode passar de 2 GB, e cifrá-lo leva dezenas de segundos: roda com a
+ * janela já aberta, um arquivo por vez. Se o app fechar no meio, o resto segue
+ * na próxima abertura. O das listas já removidas não é mais usado: é apagado.
+ */
+async function sealLegacyCache(wasSealed) {
+  if (!wasSealed || storeStatus.state !== 'ok' || !(await canSeal())) return;
   for (const n of await fsp.readdir(cacheDir()).catch(() => [])) {
-    if (n.endsWith('.json')) files.push(path.join(cacheDir(), n));
+    if (!n.endsWith('.json')) continue;
+    const file = path.join(cacheDir(), n);
+    if (await isFileSealed(file).catch(() => true)) continue;
+    // Relida a cada arquivo: uma lista pode ser adicionada enquanto isto roda.
+    const { sources } = await readStore();
+    const used = !Array.isArray(sources) || !sources.length ||
+      sources.some((s) => s && s.id && (n === `src-${s.id}.json` || n.startsWith(`src-${s.id}-`)));
+    if (used) await trySeal(file, { verify: false });
+    else await fsp.unlink(file).catch(() => {});
   }
-  for (const file of files) {
-    await sealFile(file).catch((err) => {
-      if (err.code !== 'ENOENT') console.error('[seguranca] não foi possível cifrar', path.basename(file), err.message);
-    });
-  }
+}
+
+function trySeal(file, opts) {
+  return sealFile(file, opts).catch((err) => {
+    if (err.code !== 'ENOENT') console.error('[seguranca] não foi possível cifrar', path.basename(file), err.message);
+  });
 }
 
 /* ------------------------------------------------------------------ *
@@ -531,7 +551,19 @@ const RETRY_DELAYS_MS = [1000, 3000];
 const TRANSIENT_STATUS = new Set([429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 const TRANSIENT_NET = /ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_ABORTED|ERR_EMPTY_RESPONSE|ERR_NETWORK_CHANGED|ERR_HTTP2_PROTOCOL_ERROR|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT/;
 
+// Acima disto a resposta é registrada no terminal, para achar painéis lentos.
+// Só o servidor e o tempo: a URL tem usuário e senha.
+const SLOW_MS = 5000;
+
 async function httpGet(url, opts = {}) {
+  const started = Date.now();
+  const res = await httpGetRetrying(url, opts);
+  const ms = Date.now() - started;
+  if (ms >= SLOW_MS) console.log(`[net] resposta lenta: ${hostOf(url)} levou ${(ms / 1000).toFixed(1)} s`);
+  return res;
+}
+
+async function httpGetRetrying(url, opts) {
   let res;
   for (let attempt = 0; ; attempt++) {
     res = await httpGetOnce(url, opts);
@@ -680,12 +712,16 @@ async function validateEpgUrl(value) {
   return { url, address: addresses[0] };
 }
 
+// Já descompactado. Um arquivo pequeno pode se expandir até esgotar a memória.
+const EPG_MAX_BYTES = 400 * 1024 * 1024;
+
 async function httpGetEpg(value, { timeout = 180000 } = {}) {
   try {
     const { url, address } = await validateEpgUrl(value);
     return await new Promise((resolve) => {
       const request = (url.protocol === 'https:' ? nodeHttps : nodeHttp).request(url, {
-        headers: { 'User-Agent': currentUA, 'Accept': '*/*' },
+        // Ao contrário do Chromium, o Node não pede nem abre respostas compactadas.
+        headers: { 'User-Agent': currentUA, 'Accept': '*/*', 'Accept-Encoding': 'gzip, br' },
         // Conecta só no endereço já validado. O Node pede uma lista (all: true)
         // quando pode escolher entre IPv4 e IPv6.
         lookup: (_hostname, options, callback) => (options.all
@@ -702,9 +738,27 @@ async function httpGetEpg(value, { timeout = 180000 } = {}) {
           resolve({ ok: false, error: `O servidor respondeu ${res.statusCode} ${res.statusMessage || ''}.` });
           return;
         }
+        const encoding = String(res.headers['content-encoding'] || '').trim().toLowerCase();
+        const decoder = encoding === 'gzip' || encoding === 'x-gzip' ? zlib.createGunzip()
+          : encoding === 'br' ? zlib.createBrotliDecompress() : null;
+        const body = decoder ? res.pipe(decoder) : res;
+        const fail = (error) => {
+          resolve({ ok: false, error });
+          request.destroy();
+          if (decoder) decoder.destroy();
+        };
         const chunks = [];
-        res.on('data', (chunk) => chunks.push(chunk));
-        res.on('end', () => resolve({ ok: true, data: Buffer.concat(chunks).toString('utf8') }));
+        let size = 0;
+        body.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > EPG_MAX_BYTES) return fail('O guia de programação é grande demais.');
+          chunks.push(chunk);
+        });
+        body.on('end', () => resolve({ ok: true, data: Buffer.concat(chunks).toString('utf8') }));
+        if (decoder) decoder.on('error', () => fail('O servidor enviou um guia compactado inválido ou incompleto.'));
+        // Conexão cortada no meio: pipe() não repassa isso ao descompactador.
+        res.on('aborted', () => fail('A conexão caiu durante o download do guia.'));
+        res.on('error', (err) => fail(String(err.message || err)));
       });
       request.setTimeout(timeout, () => request.destroy(new Error('A conexão com o guia excedeu o tempo limite.')));
       request.on('error', (err) => resolve({ ok: false, error: String(err.message || err) }));
@@ -1142,6 +1196,8 @@ if (!gotLock) {
     denyPermissions();
     registerIpc();
     createWindow();
+    // Depois de a lista ativa abrir, para não disputar disco e memória com ela.
+    setTimeout(() => sealLegacyCache(wasSealed), 15000);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();

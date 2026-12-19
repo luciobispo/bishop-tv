@@ -21,6 +21,22 @@ const Xtream = {
     return res.data;
   },
 
+  /**
+   * Pedidos iguais feitos ao mesmo tempo (clicar duas vezes, abrir e já
+   * assistir) usam a mesma resposta. Só para detalhes: as listas do catálogo
+   * são esvaziadas por quem as recebe (ver drain) e não podem ser divididas.
+   */
+  _pending: new Map(),
+  _shared(src, params, run) {
+    const key = this.api(src, params);
+    let p = this._pending.get(key);
+    if (!p) {
+      p = run().finally(() => this._pending.delete(key));
+      this._pending.set(key, p);
+    }
+    return p;
+  },
+
   /** Valida credenciais e devolve info da conta. */
   async login(src) {
     const data = await this.call(src, {});
@@ -84,6 +100,37 @@ const Xtream = {
   },
 
   /* ---------------- catálogo ---------------- */
+  // Poucas por vez: painéis limitam conexões simultâneas por usuário.
+  PARALLEL: 3,
+
+  /**
+   * Faz os pedidos em paralelo e devolve { action: resposta }. Na primeira
+   * falha, o resto segue um por vez, e o que falhou é repetido: um painel que
+   * recuse pedidos simultâneos não pode deixar o catálogo incompleto, porque
+   * ele fica guardado no cache por horas. Se a repetição funcionar, a fonte
+   * fica marcada (`serial`), para as recusas não virarem um bloqueio da conta.
+   */
+  async _fetchActions(src, actions) {
+    const out = {};
+    const failed = [];
+    const queue = actions.slice();
+    const worker = async () => {
+      while (queue.length && !failed.length) {
+        const action = queue.shift();
+        try { out[action] = await this.call(src, { action }); } catch { failed.push(action); }
+      }
+    };
+    if (!src.serial) await Promise.all(Array.from({ length: this.PARALLEL }, worker));
+    for (const action of [...failed, ...queue]) {
+      try {
+        out[action] = await this.call(src, { action });
+        if (failed.includes(action)) src.serial = true;
+      } catch (e) { console.warn('[xtream]', action, e); }
+    }
+    return out;
+  },
+
+  /** Catálogo inteiro, só no PC: o Android carrega por categoria (ver Lib). */
   async loadAll(src, onProgress) {
     const report = (msg) => { if (onProgress) onProgress(msg); };
     const items = [];
@@ -94,8 +141,8 @@ const Xtream = {
       return m;
     };
 
-    // Solta cada objeto bruto da API logo depois de convertido: no Firestick
-    // não cabem a resposta inteira e o catálogo pronto ao mesmo tempo.
+    // Solta cada objeto bruto da API logo depois de convertido, para a
+    // resposta e o catálogo pronto não ficarem em dobro na memória.
     const drain = function* (list) {
       if (!Array.isArray(list)) return;
       for (let i = 0; i < list.length; i++) {
@@ -106,13 +153,22 @@ const Xtream = {
       list.length = 0;
     };
 
+    report('Carregando canais, filmes e séries…');
+    // As listas, bem maiores, primeiro.
+    const raw = await this._fetchActions(src, [
+      'get_vod_streams', 'get_series', 'get_live_streams',
+      'get_vod_categories', 'get_series_categories', 'get_live_categories'
+    ]);
+    // Sem as categorias a seção fica de fora: iria toda para um grupo só.
+    const section = (listAction, catAction) => {
+      const ok = raw[catAction] !== undefined;
+      const list = ok ? raw[listAction] : null;
+      delete raw[listAction];
+      return { cats: ok ? catMap(raw[catAction]) : {}, list };
+    };
+
     // ----- TV ao vivo -----
-    report('Carregando canais ao vivo…');
-    let liveCats = {}, live = [];
-    try {
-      liveCats = catMap(await this.call(src, { action: 'get_live_categories' }));
-      live = await this.call(src, { action: 'get_live_streams' }) || [];
-    } catch (e) { console.warn('[xtream] live', e); }
+    const { cats: liveCats, list: live } = section('get_live_streams', 'get_live_categories');
 
     for (const s of drain(live)) {
       const name = String(s.name || '').trim();
@@ -136,12 +192,7 @@ const Xtream = {
     }
 
     // ----- Filmes -----
-    report('Carregando filmes…');
-    let vodCats = {}, vod = [];
-    try {
-      vodCats = catMap(await this.call(src, { action: 'get_vod_categories' }));
-      vod = await this.call(src, { action: 'get_vod_streams' }) || [];
-    } catch (e) { console.warn('[xtream] vod', e); }
+    const { cats: vodCats, list: vod } = section('get_vod_streams', 'get_vod_categories');
 
     for (const s of drain(vod)) {
       const name = String(s.name || '').trim();
@@ -163,12 +214,7 @@ const Xtream = {
     }
 
     // ----- Séries -----
-    report('Carregando séries…');
-    let serCats = {}, series = [];
-    try {
-      serCats = catMap(await this.call(src, { action: 'get_series_categories' }));
-      series = await this.call(src, { action: 'get_series' }) || [];
-    } catch (e) { console.warn('[xtream] series', e); }
+    const { cats: serCats, list: series } = section('get_series', 'get_series_categories');
 
     for (const s of drain(series)) {
       const name = String(s.name || '').trim();
@@ -304,9 +350,14 @@ const Xtream = {
   },
 
   /* ---------------- detalhes ---------------- */
-  async vodInfo(src, streamId) {
+  vodInfo(src, streamId) {
+    const params = { action: 'get_vod_info', vod_id: streamId };
+    return this._shared(src, params, () => this._vodInfo(src, params));
+  },
+
+  async _vodInfo(src, params) {
     try {
-      const d = await this.call(src, { action: 'get_vod_info', vod_id: streamId });
+      const d = await this.call(src, params);
       const i = (d && d.info) || {};
       const m = (d && d.movie_data) || {};
       return {
@@ -330,8 +381,13 @@ const Xtream = {
   },
 
   /** Episódios agrupados por temporada. */
-  async seriesInfo(src, seriesId) {
-    const d = await this.call(src, { action: 'get_series_info', series_id: seriesId });
+  seriesInfo(src, seriesId) {
+    const params = { action: 'get_series_info', series_id: seriesId };
+    return this._shared(src, params, () => this._seriesInfo(src, params));
+  },
+
+  async _seriesInfo(src, params) {
+    const d = await this.call(src, params);
     const info = (d && d.info) || {};
     const rawEps = (d && d.episodes) || {};
     const seasons = {};

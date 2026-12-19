@@ -729,19 +729,29 @@ kbd {
 @keyframes toastIn { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
 
 #globalLoader { position: fixed; inset: 0; z-index: 180; background: rgba(6,6,9,.9); display: grid; place-items: center; }
-.gl-box { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+/* Fundo sólido: cobre a página de trás, menos o menu e os botões da janela. */
+.gl-sk { position: absolute; inset: 34px 0 0 var(--rail-w); overflow: hidden; background: #08080c; padding: 36px var(--gutter) 0; }
+.gl-sk .sk { background: #16161d; }
+.gl-box { position: relative; padding: 26px 34px; border-radius: 14px; background: rgba(6,6,9,.88); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .gl-text { font-size: 15px; font-weight: 600; }
 .gl-sub { font-size: 12.5px; color: var(--txt-faint); }
 
 .empty { text-align: center; padding: 70px 20px; color: var(--txt-faint); font-size: 14px; }
 
-/* skeleton de carregamento das rows */
-.sk-row { padding: 0 var(--gutter) 30px; }
-.sk-title { width: 190px; height: 20px; border-radius: 5px; margin-bottom: 16px; }
+/* Skeleton de carregamento. Só a opacidade muda: ela é animada sem redesenhar
+   a tela, ao contrário de um brilho que se move (pesado no Firestick). */
+.sk-hero { height: 34vh; border-radius: var(--radius); margin-bottom: 26px; }
 .sk-track { display: flex; gap: 8px; }
 .sk-card { flex: 0 0 auto; width: 190px; aspect-ratio: 2/3; border-radius: var(--radius); }
-.sk { background: linear-gradient(90deg, #17171e 25%, #232330 50%, #17171e 75%); background-size: 200% 100%; animation: shimmer 1.4s infinite; }
-@keyframes shimmer { to { background-position: -200% 0; } }
+.sk, .sk-lines::before { background: #232330; animation: sk-pulse 1.5s ease-in-out infinite; }
+.sk-lines::before {
+  content: ''; display: block; width: 100%; max-width: 620px; height: 46px; border-radius: 4px;
+  -webkit-mask: linear-gradient(#000 0 12px, transparent 12px 17px, #000 17px 29px, transparent 29px 34px, #000 34px);
+  mask: linear-gradient(#000 0 12px, transparent 12px 17px, #000 17px 29px, transparent 29px 34px, #000 34px);
+}
+.ep-sk { pointer-events: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes sk-pulse { 50% { opacity: .45; } }
 
 /* ======================= RESPONSIVO ======================= */
 @media (max-width: 1180px) {
@@ -790,7 +800,7 @@ kbd {
 }
 /* Brilho que atravessa só o emblema (a máscara é o próprio logo). */
 .sp-shine {
-  -webkit-mask: url(../img/logo.png) center / contain no-repeat;
+  -webkit-mask: url(../img/logo.webp) center / contain no-repeat;
   background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.8) 50%, transparent 62%) 100% 0 / 250% 100% no-repeat;
   animation: spShine .9s 1.1s ease-in-out both;
 }
@@ -837,6 +847,7 @@ kbd {
    animação" desligados no Windows; só a pulsação contínua do brilho sai. */
 @media (prefers-reduced-motion: reduce) {
   .sp-glow { animation: spGlowIn .8s .5s ease-out both; }
+  .sk, .sk-lines::before { animation: none; }
 }
 
 /* ======================= GUIA (EPG) E REPLAY ======================= */

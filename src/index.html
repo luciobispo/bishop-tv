@@ -20,7 +20,7 @@
   <div class="sp-stage">
     <div class="sp-glow"></div>
     <svg class="sp-ring" viewBox="0 0 200 200"><circle cx="100" cy="100" r="97"/></svg>
-    <img class="sp-logo" src="img/logo.png" alt="">
+    <img class="sp-logo" src="img/logo.webp" alt="">
     <div class="sp-shine"></div>
   </div>
   <div class="sp-word"><span class="brand-mark">BISHOP</span><span class="brand-tv">TV</span></div>
@@ -29,7 +29,7 @@
 
 <!-- ============ MENU LATERAL ============ -->
 <nav id="rail">
-  <div class="rail-brand"><img src="img/logo.png" alt="BishopTV"></div>
+  <div class="rail-brand"><img src="img/logo.webp" alt="BishopTV"></div>
 
   <div class="rail-nav">
     <button class="rail-item" data-nav="search" title="Buscar (Ctrl+K)">
@@ -488,7 +488,7 @@
 <div id="onboarding" class="overlay hidden">
   <div class="onb">
     <div class="onb-brand">
-      <img class="onb-logo" src="img/logo.png" alt="">
+      <img class="onb-logo" src="img/logo.webp" alt="">
       <span><span class="brand-mark">BISHOP</span><span class="brand-tv">TV</span></span>
     </div>
     <h1>Bem-vindo</h1>
@@ -656,7 +656,12 @@
 <!-- ============ TOASTS + LOADER GLOBAL ============ -->
 <div id="toasts"></div>
 <div id="globalLoader" class="hidden">
-  <div class="gl-box">
+  <!-- Contorno da tela que vai aparecer, atrás do texto de progresso. -->
+  <div class="gl-sk" aria-hidden="true">
+    <div class="sk sk-hero"></div>
+    <div class="sk-track"><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i><i class="sk sk-card"></i></div>
+  </div>
+  <div class="gl-box" role="status">
     <div class="spinner big"></div>
     <div class="gl-text" id="glText">Carregando…</div>
     <div class="gl-sub" id="glSub"></div>

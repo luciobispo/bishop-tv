@@ -580,6 +580,7 @@ const UI = {
       : 'linear-gradient(120deg,#2a1116,#12121a)';
     U.setHeart($('#detailFav'), Store.isFav(item.seriesKey || item.key));
     $('#detailPlot').textContent = item.plot || '';
+    $('#detailPlot').classList.remove('sk-lines');
     $('#detailEpisodes').classList.add('hidden');
     $('#detailPlayLabel').textContent = item.type === 'series' ? 'Assistir T1 E1' : 'Assistir';
 
@@ -601,8 +602,11 @@ const UI = {
     const src = Store.activeSourceObj();
 
     if (item.type === 'movie' && item.xtream && src && !item._info) {
+      if (!item.plot) $('#detailPlot').classList.add('sk-lines');
       const info = await Xtream.vodInfo(src, item.streamId);
-      if (info && this.detailItem === item) {
+      if (this.detailItem === item) $('#detailPlot').classList.remove('sk-lines');
+      // `_info` já preenchido: outra chamada igual desenhou a tela primeiro.
+      if (info && this.detailItem === item && !item._info) {
         item._info = info;
         Object.assign(item, {
           plot: info.plot || item.plot, cast: info.cast, director: info.director,
@@ -625,7 +629,9 @@ const UI = {
 
     if (!seasons && item.xtream && src) {
       $('#detailEpisodes').classList.remove('hidden');
-      $('#epList').innerHTML = '<div class="empty">Carregando episódios…</div>';
+      $('#epList').innerHTML = '<div class="sr-only" role="status">Carregando episódios…</div>' +
+        ('<div class="ep-item ep-sk" aria-hidden="true"><div></div><div class="ep-thumb sk"></div>' +
+         '<div class="sk-lines"></div></div>').repeat(4);
       try {
         const data = await Xtream.seriesInfo(src, item.seriesId);
         if (this.detailItem !== item) return;
@@ -636,6 +642,7 @@ const UI = {
         if (data.info.plot) $('#detailPlot').textContent = data.info.plot;
         item.epCount = Object.values(seasons).reduce((n, a) => n + a.length, 0);
       } catch (e) {
+        if (this.detailItem !== item) return;
         $('#epList').innerHTML = `<div class="empty">Não foi possível carregar os episódios.<br>${U.esc(String(e.message || e))}</div>`;
         return;
       }

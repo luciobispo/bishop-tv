@@ -208,8 +208,9 @@ Configuração, backups e cache são gravados **cifrados**, com uma chave proteg
   reinstalar o sistema, use antes **Configurações › Backup › Exportar**.
 - O arquivo exportado **não é cifrado** e contém usuários e senhas: guarde-o em local seguro.
 - Ao atualizar da 1.0.3 ou anterior, a configuração é cifrada na primeira abertura, e os backups e
-  o cache antigos, na segunda, quando o app já comprovou que a chave foi salva. No Android, o
-  cache antigo é apagado e as listas são baixadas de novo.
+  o cache antigos, na segunda, quando o app já comprovou que a chave foi salva. O cache
+  é cifrado em segundo plano, e o de listas já removidas é apagado. No Android, o cache antigo é
+  apagado e as listas são baixadas de novo.
 - Se o sistema não oferecer um chaveiro, os dados são gravados em texto puro.
 
 ### Backup e atualização
