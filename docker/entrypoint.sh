@@ -12,6 +12,9 @@ rm -f "$DATA_DIR"/Singleton*
 # Com DISPLAY definido (ex.: docker-compose.wslg.yml), usa a tela do host.
 if [ -z "$DISPLAY" ]; then
   export DISPLAY=:99
+  # Idem para o Xvfb: com a trava de uma parada forçada ele não sobe, e o
+  # container fica reiniciando sem parar.
+  rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
   Xvfb :99 -screen 0 "${SCREEN_RESOLUTION}x24" -nolisten tcp &
 
   # Na primeira subida o Xvfb pode levar vários segundos (cache de fontes).

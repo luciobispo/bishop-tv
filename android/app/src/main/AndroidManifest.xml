@@ -7,7 +7,9 @@
 
     <!-- Servidores IPTV quase sempre usam http:// puro. -->
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:banner="@drawable/banner"
         android:label="@string/app_name"
@@ -17,6 +19,8 @@
         android:largeHeap="true"
         android:theme="@style/AppTheme">
 
+        <!-- Exportada de propósito: é a tela que o launcher abre. Não lê dados do Intent. -->
+        <!-- nosemgrep: java.android.security.exported_activity.exported_activity -->
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
             android:name=".MainActivity"

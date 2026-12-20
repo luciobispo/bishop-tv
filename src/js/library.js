@@ -13,6 +13,11 @@ const Lib = {
   byKey: new Map(),
   seriesByKey: new Map(),
   loadedAt: 0,
+  xtreamDeferred: false,
+  xtreamLoaded: { live: false, movie: false, series: false },
+  xtreamCategories: { movie: [], series: [] },
+  xtreamCategoriesLoaded: { movie: false, series: false },
+  xtreamCurrentCategory: { movie: null, series: null },
 
   get isEmpty() { return this.all.length === 0; },
 
@@ -23,14 +28,21 @@ const Lib = {
     return 'src-' + src.id;
   },
 
+  xtreamCacheKey(src, suffix) {
+    return `${this.cacheKey(src)}-xt-${src.xtreamCacheVersion || 1}-${suffix}`;
+  },
+
   // Android (Firestick): não cabem dois catálogos na memória ao mesmo tempo.
   get lowMemory() { return window.bishop.platform === 'android'; },
 
   async load(src, { force = false, onProgress } = {}) {
     const report = (m) => { if (onProgress) onProgress(m); };
+    if (this.lowMemory && src.type === 'xtream') {
+      return this._loadAndroidXtream(src, { force, report, onProgress });
+    }
     const prev = this.source;
     this.source = src;
-    const STALE_MS = 12 * 3600 * 1000;
+    const STALE_MS = this.staleMs();
     let hasCache = false;
 
     if (!force) {
@@ -83,6 +95,13 @@ const Lib = {
     return { fromCache: false };
   },
 
+  /** Idade a partir da qual a lista em cache é baixada de novo (Configurações). */
+  staleMs() {
+    const h = Number(Store.get('refreshHours'));
+    if (h === 0) return Infinity;           // só quando o usuário pedir
+    return (Number.isFinite(h) && h > 0 ? h : 12) * 3600 * 1000;
+  },
+
   async _loadCache(src, onProgress) {
     const cached = await window.bishop.cache.read(this.cacheKey(src));
     if (!(cached && cached.ok && cached.data && Array.isArray(cached.data.items) && cached.data.items.length)) {
@@ -103,6 +122,175 @@ const Lib = {
     this._full = null;
     this.byKey = new Map();
     this.seriesByKey = new Map();
+    this.xtreamDeferred = false;
+    this.xtreamLoaded = { live: false, movie: false, series: false };
+    this.xtreamCategories = { movie: [], series: [] };
+    this.xtreamCategoriesLoaded = { movie: false, series: false };
+    this.xtreamCurrentCategory = { movie: null, series: null };
+  },
+
+  async _loadAndroidXtream(src, { force, report, onProgress }) {
+    this.reset();
+    this.source = src;
+    this.xtreamDeferred = true;
+    if (force) src.xtreamCacheVersion = Date.now();
+    const key = this.xtreamCacheKey(src, 'live');
+    const cached = force ? null : await window.bishop.cache.read(key);
+    const validCache = cached && cached.ok && cached.data &&
+      Array.isArray(cached.data.items) && cached.data.items.length;
+    const stale = validCache && Date.now() - (cached.data.at || 0) > this.staleMs();
+    let items;
+    let at;
+
+    if (validCache && !stale) {
+      report('Lendo canais salvos…');
+      items = cached.data.items;
+      at = cached.data.at || Date.now();
+    } else {
+      try {
+        const categories = await Xtream.loadCategories(src, 'live');
+        items = await Xtream.loadSection(src, 'live', null, null, categories, report);
+        if (!items.length) throw new Error('O servidor não retornou canais ao vivo.');
+        at = Date.now();
+        const saved = await window.bishop.cache.write(key, { at, items });
+        if (!saved.ok) console.warn('[lib] cache live Xtream', saved.error);
+      } catch (err) {
+        if (!validCache) throw err;
+        U.toast('Não foi possível atualizar os canais; usando a cópia salva.', 'warn');
+        items = cached.data.items;
+        at = cached.data.at || Date.now();
+      }
+    }
+
+    if (this.source !== src) throw new Error('A fonte ativa mudou durante o carregamento.');
+    await this._indexXtreamItems('live', items, onProgress);
+    this.xtreamLoaded.live = true;
+    this.loadedAt = at;
+    src.lastSync = at;
+    Store.save();
+    report(`${this.live.length.toLocaleString('pt-BR')} canais carregados`);
+    return { fromCache: !!validCache && (!stale || items === cached.data.items), deferred: true };
+  },
+
+  async _indexXtreamItems(type, items, onProgress) {
+    const target = type === 'live' ? this.live : type === 'movie' ? this.movies : this.series;
+    target.length = 0;
+    if (type !== 'live') this.releaseXtreamType(type === 'movie' ? 'series' : 'movie');
+    this.byKey = new Map();
+    this.seriesByKey = new Map();
+    if (onProgress) onProgress('Organizando o catálogo…');
+    await U.chunked(items, 2500, (item) => {
+      item._n = U.norm(item.title || item.name);
+      target.push(item);
+      this.byKey.set(item.key, item);
+      if (type === 'series') {
+        item.episodes = null;
+        this.seriesByKey.set(item.seriesKey, item);
+      }
+    });
+    this.all = this.live.concat(this.movies, this.series);
+    this.byKey = new Map(this.all.map((item) => [item.key, item]));
+    this.seriesByKey = new Map(this.series.map((item) => [item.seriesKey, item]));
+    this._full = { live: this.live, movie: this.movies, series: this.series };
+    this.applyHidden();
+  },
+
+  releaseXtreamType(type) {
+    if (!this.xtreamDeferred || type === 'live') return;
+    if (type === 'movie') {
+      this.movies = [];
+      this.xtreamLoaded.movie = false;
+      this.xtreamCurrentCategory.movie = null;
+    } else {
+      this.series = [];
+      this.xtreamLoaded.series = false;
+      this.xtreamCurrentCategory.series = null;
+    }
+    this.all = this.live.concat(this.movies, this.series);
+    this.byKey = new Map(this.all.map((item) => [item.key, item]));
+    this.seriesByKey = new Map(this.series.map((item) => [item.seriesKey, item]));
+    this._full = { live: this.live, movie: this.movies, series: this.series };
+    this.applyHidden();
+  },
+
+  async loadXtreamCategories(type, onProgress) {
+    if (!this.xtreamDeferred || !['movie', 'series'].includes(type)) return [];
+    const src = this.source;
+    if (src !== Store.activeSourceObj()) throw new Error('A fonte ativa mudou durante o carregamento.');
+    if (this.xtreamCategoriesLoaded[type]) return this.cats[type];
+    if (onProgress) onProgress('Carregando categorias…');
+    const key = this.xtreamCacheKey(src, `categories-${type}`);
+    const cached = await window.bishop.cache.read(key);
+    const validCache = cached && cached.ok && cached.data && Array.isArray(cached.data.categories);
+    const stale = validCache && Date.now() - (cached.data.at || 0) > this.staleMs();
+    let categories;
+    if (validCache && !stale) {
+      categories = cached.data.categories;
+    } else {
+      try {
+        categories = await Xtream.loadCategories(src, type);
+        const saved = await window.bishop.cache.write(key, { at: Date.now(), categories });
+        if (!saved.ok) console.warn(`[lib] cache categories Xtream (${type})`, saved.error);
+      } catch (err) {
+        if (!validCache) throw err;
+        U.toast('Não foi possível atualizar as categorias; usando a cópia salva.', 'warn');
+        categories = cached.data.categories;
+      }
+    }
+    if (this.source !== src) throw new Error('A fonte ativa mudou durante o carregamento.');
+    this.xtreamCategories[type] = categories;
+    this.xtreamCategoriesLoaded[type] = true;
+    this.cats[type] = categories
+      .filter((category) => !Store.data.hidden.groups[`${type}|${category.name}`])
+      .map((category) => ({ name: category.name, id: category.id, count: 0 }));
+    return this.cats[type];
+  },
+
+  async loadXtreamCategory(type, categoryName, onProgress) {
+    if (!this.xtreamDeferred || !['movie', 'series'].includes(type)) return;
+    const src = this.source;
+    await this.loadXtreamCategories(type, onProgress);
+    if (this.source !== src) throw new Error('A fonte ativa mudou durante o carregamento.');
+    const category = this.xtreamCategories[type].find((item) => item.name === categoryName);
+    if (!category) throw new Error('A categoria selecionada não está disponível.');
+    const categoryIds = category.ids || [category.id];
+    const categoryKey = categoryIds.join(',');
+    if (this.xtreamCurrentCategory[type] === categoryKey) return;
+    this.releaseXtreamType(type === 'movie' ? 'series' : 'movie');
+    this.releaseXtreamType(type);
+
+    const key = this.xtreamCacheKey(src, `${type}-${U.hash(categoryKey)}`);
+    const cached = await window.bishop.cache.read(key);
+    const validCache = cached && cached.ok && cached.data &&
+      cached.data.categoryId === categoryKey && Array.isArray(cached.data.items);
+    const stale = validCache && Date.now() - (cached.data.at || 0) > this.staleMs();
+    let items;
+
+    if (validCache && !stale) {
+      if (onProgress) onProgress('Lendo categoria salva…');
+      items = cached.data.items;
+    } else {
+      try {
+        items = [];
+        for (const categoryId of categoryIds) {
+          items.push(...await Xtream.loadSection(src, type, categoryId, category.name, null, onProgress));
+        }
+        const saved = await window.bishop.cache.write(key, { at: Date.now(), categoryId: categoryKey, items });
+        if (!saved.ok) console.warn(`[lib] cache category Xtream (${type})`, saved.error);
+      } catch (err) {
+        if (!validCache) throw err;
+        U.toast('Não foi possível atualizar esta categoria; usando a cópia salva.', 'warn');
+        items = cached.data.items;
+      }
+    }
+
+    if (this.source !== src) throw new Error('A fonte ativa mudou durante o carregamento.');
+    await this._indexXtreamItems(type, items, onProgress);
+    this.xtreamCurrentCategory[type] = categoryKey;
+    this.xtreamLoaded[type] = true;
+    const loadedCount = type === 'movie' ? this.movies.length : this.series.length;
+    const entry = this.cats[type].find((item) => item.name === category.name);
+    if (entry) entry.count = loadedCount;
   },
 
   /** Só no desktop: baixa a lista nova enquanto a antiga continua em uso. */
@@ -121,7 +309,9 @@ const Lib = {
   async fetchSource(src, report) {
     if (src.type === 'xtream') {
       report('Conectando ao servidor…');
-      await Xtream.login(src);
+      const info = await Xtream.login(src);
+      // Fuso do painel: as URLs de replay usam a hora local do servidor.
+      if (info.server_info && info.server_info.timezone) src.tz = info.server_info.timezone;
       return Xtream.loadAll(src, report);
     }
 
@@ -148,8 +338,16 @@ const Lib = {
     }
 
     report('Interpretando a lista…');
-    const { items } = M3U.parse(text);
+    const { items, playlistAttrs } = M3U.parse(text);
+    this._keepTvgUrl(src, playlistAttrs);
     return items;
+  },
+
+  /** Endereço do guia (EPG) que a própria lista anuncia no cabeçalho #EXTM3U. */
+  _keepTvgUrl(src, attrs) {
+    const url = attrs && (attrs['url-tvg'] || attrs['x-tvg-url'] || '');
+    // Algumas listas trazem vários endereços separados por vírgula: fica o primeiro.
+    src.tvgUrl = String(url).split(',')[0].trim();
   },
 
   looksLikeM3U(text) {
@@ -173,7 +371,8 @@ const Lib = {
     if (!this.looksLikeM3U(head)) {
       throw new Error('O conteúdo não parece ser uma lista M3U válida.');
     }
-    const { items } = parser.end();
+    const { items, playlistAttrs } = parser.end();
+    this._keepTvgUrl(src, playlistAttrs);
     return items;
   },
 
@@ -181,6 +380,11 @@ const Lib = {
    * Indexação
    * ------------------------------------------------------------------ */
   async index(items, onProgress) {
+    this.xtreamDeferred = false;
+    this.xtreamLoaded = { live: false, movie: false, series: false };
+    this.xtreamCategories = { movie: [], series: [] };
+    this.xtreamCategoriesLoaded = { movie: false, series: false };
+    this.xtreamCurrentCategory = { movie: null, series: null };
     if (onProgress) onProgress('Organizando o catálogo…');
 
     this.all = items;
@@ -325,10 +529,19 @@ const Lib = {
     this.live = visible(full.live);
     this.movies = visible(full.movie);
     this.series = visible(full.series);
+    const stagedCategories = (type, list) => this.xtreamDeferred
+      ? this.xtreamCategories[type]
+        .filter((category) => !h.groups[`${type}|${category.name}`])
+        .map((category) => ({
+          name: category.name,
+          id: category.id,
+          count: list.filter((item) => (item.group || 'Diversos') === category.name).length
+        }))
+      : this._cats(list);
     this.cats = {
       live: this._cats(this.live),
-      movie: this._cats(this.movies),
-      series: this._cats(this.series)
+      movie: stagedCategories('movie', this.movies),
+      series: stagedCategories('series', this.series)
     };
   },
 
@@ -343,6 +556,9 @@ const Lib = {
     const list = this.listOf(type);
     if (!catName || catName === '__all__') return list;
     if (catName === '__fav__') {
+      if (this.xtreamDeferred) {
+        return Store.favList().filter((item) => item.type === type && !this.isHidden(item));
+      }
       const favs = Store.data.favorites;
       return list.filter((i) => favs[i.key]);
     }
@@ -351,6 +567,43 @@ const Lib = {
 
   get(key) {
     return this.byKey.get(key) || this.seriesByKey.get(key) || null;
+  },
+
+  /* ------------------------------------------------------------------
+   * Ordenação dos catálogos
+   * ------------------------------------------------------------------ */
+  SORTS: {
+    live:   [['default', 'Ordem da lista'], ['num', 'Número do canal'], ['az', 'A–Z'], ['za', 'Z–A']],
+    movie:  [['default', 'Ordem da lista'], ['added', 'Adicionados recentemente'], ['year', 'Lançamento'],
+             ['rating', 'Melhor avaliados'], ['az', 'A–Z'], ['za', 'Z–A']],
+    series: [['default', 'Ordem da lista'], ['added', 'Atualizados recentemente'], ['year', 'Lançamento'],
+             ['rating', 'Melhor avaliadas'], ['az', 'A–Z'], ['za', 'Z–A']]
+  },
+
+  /**
+   * Cópia ordenada; a lista original fica intacta (é a mesma usada pela busca,
+   * pela home e pelo zapping). Compara o nome já normalizado (_n) em vez de
+   * localeCompare: num catálogo de 100 mil itens a diferença é de segundos no
+   * Firestick. A última ordenação de "Todos" fica guardada.
+   */
+  sorted(list, mode) {
+    if (!mode || mode === 'default' || list.length < 2) return list;
+    const c = this._sortCache;
+    if (c && c.list === list && c.mode === mode && c.len === list.length) return c.out;
+    const name = (i) => i._n || (i._n = U.norm(i.title || i.name));
+    const num = (v) => parseFloat(String(v || '').replace(',', '.')) || 0;
+    const cmp = {
+      az: (a, b) => (name(a) < name(b) ? -1 : name(a) > name(b) ? 1 : 0),
+      za: (a, b) => (name(a) > name(b) ? -1 : name(a) < name(b) ? 1 : 0),
+      added: (a, b) => (b.added || 0) - (a.added || 0),
+      year: (a, b) => num(b.year) - num(a.year),
+      rating: (a, b) => this.rating(b) - this.rating(a),
+      num: (a, b) => (num(a.chno) || 1e9) - (num(b.chno) || 1e9)
+    }[mode];
+    if (!cmp) return list;
+    const out = list.slice().sort(cmp);
+    this._sortCache = { list, mode, len: list.length, out };
+    return out;
   },
 
   /* ------------------------------------------------------------------

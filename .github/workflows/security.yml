@@ -1,0 +1,51 @@
+name: Segurança
+
+on:
+  push:
+  pull_request:
+
+# Só leitura: nenhum job escreve no repositório.
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Actions e imagem fixadas por hash: uma tag pode ser trocada por outro código,
+# um hash não. Ao atualizar, troque o hash e o comentário da versão juntos.
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # Lê só o package-lock.json: não instala nem executa nenhum pacote.
+      - run: npm audit --package-lock-only --audit-level=moderate
+
+  semgrep:
+    name: Semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: semgrep/semgrep:1.187.0@sha256:0c8dfa7aa1ca8c50233ec9110e8cd88d139dedd603d56507493f74c6f4b3e062
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # --error: qualquer achado reprova o push.
+      - run: >-
+          semgrep scan --error --metrics=off
+          --config p/javascript
+          --config p/java
+          --config p/owasp-top-ten
+          --config p/security-audit
+          --config p/secrets
+          --config p/dockerfile
+          --config p/github-actions

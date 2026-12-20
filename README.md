@@ -53,6 +53,8 @@ Abra `http://localhost:6080/vnc.html?autoconnect=1&resize=scale`.
 - **Senha do VNC**: `VNC_PASSWORD=... docker compose up -d`. Sem ela, a porta só é publicada em
   `127.0.0.1`.
 - **Resolução**: `SCREEN_RESOLUTION=1920x1080`.
+- **Sem cifragem**: o container não tem chaveiro do sistema, então os dados ficam em texto puro no
+  volume. Quem tem acesso ao Docker desta máquina consegue lê-los.
 
 O noVNC **não transmite áudio**. No Windows 11 com Docker Desktop (WSL2) dá para abrir como
 janela nativa, com som, usando o WSLg:
@@ -108,8 +110,21 @@ das séries. Com `.m3u` puro, o app deduz as séries a partir dos nomes dos arqu
 - Agrupamento de episódios soltos em séries, com seletor de temporada
 - Categorias na lateral, filtro por texto dentro da categoria e busca global (`Ctrl+K`)
 - Minha Lista (favoritos) e Continuar assistindo, com barra de progresso nas capas
-- Cache em disco das listas: a reabertura é instantânea, e listas com mais de 12h
-  são atualizadas em segundo plano
+- Ordenação dos catálogos (A–Z, adicionados recentemente, lançamento, nota, número do
+  canal), lembrada entre as aberturas
+- Cache em disco das listas: a reabertura é instantânea, e listas mais velhas que o
+  intervalo escolhido em Configurações (padrão 12h) são atualizadas em segundo plano
+
+**Guia de programação (EPG) e replay**
+- O programa no ar aparece nos canais, no zapping e no player, que troca sozinho
+  quando o programa muda
+- Botão direito num canal (na TV: segurar OK) → **Programação**: a grade do canal, de
+  dias atrás até amanhã
+- Canais Xtream com arquivo (`tv_archive`) ganham **replay**: escolha um programa que já
+  passou e ele toca do começo, com barra de avanço
+- O guia vem do painel Xtream (`xmltv.php`), do `url-tvg` da lista ou de um endereço
+  informado em Configurações; é gravado em disco (IndexedDB), não na memória — cabe no
+  Firestick
 
 **Player**
 - HLS (`.m3u8`) via hls.js, MPEG-TS (`.ts`) via mpegts.js, e MP4/WebM nativo
@@ -118,6 +133,9 @@ das séries. Com `.m3u` puro, o app deduz as séries a partir dos nomes dos arqu
 - Zapping lateral com busca de canal, e troca de canal pelas setas ↑ ↓
 - Retomada automática de filmes e episódios; episódio seguinte toca sozinho
 - Picture-in-picture, tela cheia, e a tela não apaga durante a reprodução
+- Idioma preferido de áudio e legendas, escolhido sozinho quando o stream oferece
+- No PC, **Abrir no VLC/mpv** para o que o Chromium não toca (`.mkv`, áudio Dolby
+  AC3/E-AC3), com o mesmo User-Agent
 
 **Atalhos**
 
@@ -129,6 +147,7 @@ das séries. Com `.m3u` puro, o app deduz as séries a partir dos nomes dos arqu
 | `F` / `F11` | Tela cheia |
 | `M` | Mudo |
 | `C` | Lista de canais (zapping) |
+| `G` | Programação e replay do canal |
 | `Esc` | Sair do player |
 | `Ctrl+K` | Buscar |
 
@@ -182,10 +201,39 @@ antes de escolher o motor, em vez de chutar pela aparência do endereço.
 Tudo (listas, credenciais, favoritos, progresso) fica salvo apenas neste computador, em
 `%APPDATA%/BishopTV/`. O caminho exato aparece no rodapé da tela de Configurações.
 
+Configuração, backups e cache são gravados **cifrados**, com uma chave protegida pelo sistema
+(DPAPI no Windows, Keychain no macOS, libsecret/KWallet no Linux, Android Keystore na TV). Por isso:
+
+- Esses arquivos só abrem neste computador e com este usuário. Para trocar de computador ou
+  reinstalar o sistema, use antes **Configurações › Backup › Exportar**.
+- O arquivo exportado **não é cifrado** e contém usuários e senhas: guarde-o em local seguro.
+- Ao atualizar da 1.0.3 ou anterior, a configuração é cifrada na primeira abertura, e os backups e
+  o cache antigos, na segunda, quando o app já comprovou que a chave foi salva. O cache
+  é cifrado em segundo plano, e o de listas já removidas é apagado. No Android, o cache antigo é
+  apagado e as listas são baixadas de novo.
+- Se o sistema não oferecer um chaveiro, os dados são gravados em texto puro.
+
+### Backup e atualização
+
+Para atualizar no Windows, rode o instalador novo por cima do atual — não precisa desinstalar.
+As listas e configurações ficam em `%APPDATA%/BishopTV/` e não são tocadas pela instalação.
+
+Mesmo assim, o app se protege contra perda de dados:
+
+- O instalador copia `bishoptv-store.json` para `backups/store-antes-da-<versão>.json` antes
+  de instalar.
+- Cada gravação guarda a versão anterior em `bishoptv-store.json.bak`, e a cada dia de uso fica
+  uma cópia em `backups/` (as 10 mais recentes).
+- Se o arquivo de configuração estiver ilegível ou tiver sumido, o app o recupera do `.bak` ou do
+  backup mais novo e avisa; o arquivo estragado vai para `backups/` em vez de ser sobrescrito.
+- Em **Configurações › Backup** dá para exportar tudo para um `.json`, importar um backup (a
+  configuração atual é guardada antes) e abrir a pasta de backups.
+
 > O app se chamava **NeoTV** antes. Como o Electron deriva a pasta de dados do nome do produto,
 > na primeira abertura com o nome novo a configuração antiga (`%APPDATA%/NeoTV/`) é copiada
 > automaticamente — listas, favoritos e histórico continuam lá. A pasta antiga não é apagada;
-> se quiser, remova-a à mão depois de confirmar que está tudo certo.
+> se quiser, remova-a à mão depois de confirmar que está tudo certo. Ela **não é cifrada** e contém
+> usuários e senhas.
 
 ---
 
@@ -193,14 +241,16 @@ Tudo (listas, credenciais, favoritos, progresso) fica salvo apenas neste computa
 
 ```
 main.js            processo principal: janela, IPC, HTTP sem CORS, cache em disco
-preload.js         ponte segura entre o renderer e o Node (contextBridge)
+preload.js         ponte segura entre o renderer (no sandbox) e o main (contextBridge)
+security.js        cifragem dos dados e validação de URLs e chaves de cache
 src/index.html     estrutura das telas
 src/css/app.css    tema escuro estilo Netflix
 src/js/util.js     helpers (texto, tempo, DOM, toasts)
 src/js/store.js    estado persistido: fontes, favoritos, progresso, ajustes
 src/js/m3u.js      parser M3U / M3U Plus e detecção de tipo e episódios
 src/js/xtream.js   cliente da API Xtream Codes
-src/js/library.js  índice do catálogo: categorias, busca, fileiras da home
+src/js/library.js  índice do catálogo: categorias, busca, ordenação, fileiras da home
+src/js/epg.js      guia de programação (XMLTV → IndexedDB) e consultas por canal
 src/js/player.js   motores de reprodução e controles
 src/js/ui.js       renderização das telas
 src/js/app.js      inicialização e ligação dos eventos
@@ -211,18 +261,39 @@ src/js/app.js      inicialização e ligação dos eventos
 ## Notas técnicas
 
 **`webSecurity` está desativado** em `main.js`. Servidores IPTV quase nunca enviam cabeçalhos
-CORS, e sem isso o Chromium recusaria os streams. Como o app só carrega páginas locais, a
-exposição se limita às URLs que você mesmo cadastra — mas vale saber que é uma troca consciente:
-uma lista de origem duvidosa passa a ter mais alcance dentro do processo do renderer do que teria
-num app com a política padrão. Se preferir voltar ao padrão, troque `webSecurity: false` por
+CORS, e sem isso o Chromium recusaria os streams. Para compensar, o renderer roda no sandbox, a
+janela não navega para outras páginas e a CSP de `index.html` só aceita scripts do próprio app e
+impede que `fetch()` leia arquivos do computador. Não use `onclick=`, `onerror=` etc. no HTML: a
+CSP bloqueia. Se preferir voltar ao padrão, troque `webSecurity: false` por
 `true` em `main.js`; os cabeçalhos CORS injetados em `onHeadersReceived` cobrem parte dos casos,
 mas nem todos os provedores vão funcionar.
 
-**Certificados autoassinados** são aceitos (`ignore-certificate-errors`), situação comum em
-painéis IPTV.
+**Certificados inválidos são recusados** (autoassinados, vencidos ou de outro domínio). Aceitá-los
+permitiria que alguém na mesma rede capturasse seu usuário e senha. Se um painel parar de abrir por
+isso, peça ao provedor um endereço com certificado válido. Conexões `http://` continuam
+funcionando, mas não têm nenhuma proteção.
 
-**Arquivos `.mkv`** podem não tocar: o Chromium não suporta o container Matroska. `.mp4`, `.ts`,
-`.m3u8` e `.webm` funcionam.
+**Arquivos locais**: o app só lê as listas que você escolheu, arrastou para a janela ou importou de
+um backup. Ao importar, listas em pastas de rede precisam ser adicionadas de novo.
+
+**Verificações automáticas**: cada push roda `npm audit` e Semgrep
+(`.github/workflows/security.yml`). Os `overrides` do `package.json` e as `constraints` do Gradle
+fixam versões corrigidas de dependências indiretas; ao atualizar o electron-builder, o plugin do
+Android ou o media3, veja se ainda são necessários.
+
+**Arquivos `.mkv`** podem não tocar, e áudio Dolby (AC3/E-AC3) sai mudo: o Chromium não suporta
+nenhum dos dois. `.mp4`, `.ts`, `.m3u8` e `.webm` funcionam. Para os outros, use **Abrir no
+VLC/mpv** (no player ou no botão direito do item); o app detecta o VLC e o mpv nos locais de
+instalação padrão, ou usa o programa escolhido em Configurações. Essa escolha só pode ser feita na
+janela de seleção do sistema e não vai nos backups: assim, nem a interface nem um backup de
+terceiros conseguem fazer o app abrir outro programa. Ao atualizar, um VLC ou mpv já configurado num
+disco local continua valendo; outros players precisam ser escolhidos de novo.
+
+**Novas tentativas.** Chamadas à API e downloads que falham por erro passageiro (5xx, 429,
+conexão derrubada, tempo esgotado em chamada curta) são repetidos duas vezes, após 1s e 3s.
+
+**Replay e fuso horário.** A URL de replay do Xtream leva a hora de início no fuso do servidor;
+o app usa o `timezone` que o painel informa no login.
 
 **Listas grandes** (50 mil+ itens) são indexadas em blocos para não travar a interface, e as
 grades renderizam em páginas conforme você rola.

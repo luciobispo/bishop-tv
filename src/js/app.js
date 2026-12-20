@@ -5,7 +5,9 @@
 
 const App = {
   async init() {
+    UI.bindImages();
     await Store.load();
+    this.reportStoreStatus();
     await window.bishop.setUserAgent(Store.get('userAgent'));
     if (window.bishop.onDnsFallback) {
       window.bishop.onDnsFallback(() => {
@@ -23,6 +25,7 @@ const App = {
     this.bindSettings();
     this.bindSearch();
     this.bindHide();
+    this.bindGuide();
 
     const active = Store.activeSourceObj();
     if (!active) {
@@ -39,6 +42,47 @@ const App = {
     }
   },
 
+  async openXtreamCatalog(type, categoryName) {
+    const view = type === 'movie' ? 'movies' : 'series';
+    const label = type === 'movie' ? 'Filmes' : 'Séries';
+    U.loader(true, `Carregando ${label}`, 'Preparando…');
+    try {
+      await Lib.loadXtreamCategories(type, (message) => U.loaderSub(message));
+      const requested = categoryName && categoryName !== '__all__' && categoryName !== '__fav__'
+        ? categoryName
+        : UI.state[type].cat !== '__all__' && UI.state[type].cat !== '__fav__'
+          ? UI.state[type].cat : '';
+      const category = Lib.cats[type].some((item) => item.name === requested)
+        ? requested : (Lib.cats[type][0] && Lib.cats[type][0].name);
+      UI.state[type].cat = category || '__all__';
+      if (category) {
+        await Lib.loadXtreamCategory(type, category, (message) => U.loaderSub(message));
+      }
+      if (UI.view === view) UI.renderCatalog(type);
+    } catch (err) {
+      if (UI.view === view) UI.renderCatalog(type);
+      U.toast(`Não foi possível carregar ${label.toLowerCase()}: ${err.message || err}`, 'warn', 7000);
+    } finally {
+      U.loader(false);
+    }
+  },
+
+  async loadXtreamCategory(type, categoryName) {
+    const view = type === 'movie' ? 'movies' : 'series';
+    const label = type === 'movie' ? 'filmes' : 'séries';
+    UI.state[type].cat = categoryName;
+    U.loader(true, `Carregando ${label}`, categoryName);
+    try {
+      await Lib.loadXtreamCategory(type, categoryName, (message) => U.loaderSub(message));
+      if (UI.view === view && UI.state[type].cat === categoryName) UI.renderCatalog(type);
+    } catch (err) {
+      if (UI.view === view && UI.state[type].cat === categoryName) UI.renderCatalog(type);
+      U.toast(`Não foi possível carregar a categoria: ${err.message || err}`, 'warn', 7000);
+    } finally {
+      U.loader(false);
+    }
+  },
+
   /* ================================================================
    * Carregamento de fonte
    * ================================================================ */
@@ -50,16 +94,18 @@ const App = {
       delete src.stale;
       Store.data.activeSource = src.id;
       Store.save();
+      EPG.init(src);  // em segundo plano: o guia nunca segura a abertura da lista
       U.loader(false);
       this.hideOnboarding();
       UI.state.live.cat = '__all__';
       UI.state.movie.cat = '__all__';
       UI.state.series.cat = '__all__';
       UI.nav('home');
-      U.toast(
-        `${Lib.live.length.toLocaleString('pt-BR')} canais · ` +
-        `${Lib.movies.length.toLocaleString('pt-BR')} filmes · ` +
-        `${Lib.series.length.toLocaleString('pt-BR')} séries`, 'ok');
+      U.toast(Lib.xtreamDeferred
+        ? `${Lib.live.length.toLocaleString('pt-BR')} canais carregados · filmes e séries sob demanda`
+        : `${Lib.live.length.toLocaleString('pt-BR')} canais · ` +
+          `${Lib.movies.length.toLocaleString('pt-BR')} filmes · ` +
+          `${Lib.series.length.toLocaleString('pt-BR')} séries`, 'ok');
     } catch (err) {
       U.loader(false);
       throw err;
@@ -78,6 +124,25 @@ const App = {
       el.classList.add('out');
       setTimeout(() => el.remove(), 600);
     }, Math.max(0, MIN_MS - performance.now()));
+  },
+
+  /** Avisa quando a configuração precisou ser recuperada de um backup ao abrir. */
+  async reportStoreStatus() {
+    if (!window.bishop.store.status) return;
+    const st = await window.bishop.store.status().catch(() => null);
+    if (!st) return;
+    if (st.message) {
+      U.toast(st.message, 'warn', 12000);  // Android: ver android.js
+    } else if (st.state === 'recovered') {
+      U.toast(`${st.missing ? 'O arquivo de configuração tinha sumido' : 'O arquivo de configuração estava danificado'}; ` +
+        `as listas foram recuperadas de ${st.from} (${st.sources} ${st.sources === 1 ? 'lista' : 'listas'}).`, 'ok', 9000);
+    } else if (st.state === 'failed' && st.undecryptable) {
+      U.toast('A configuração foi cifrada por outro usuário ou computador e não pode ser aberta aqui. Ela foi guardada em ' +
+        'Configurações › Backups; para recuperar as listas, use “Importar” com um backup exportado.', 'warn', 12000);
+    } else if (st.state === 'failed') {
+      U.toast('O arquivo de configuração estava danificado e não havia backup para recuperar. Ele foi guardado em ' +
+        'Configurações › Backups; se tiver um backup exportado, use “Importar”.', 'warn', 12000);
+    }
   },
 
   showOnboarding() { $('#onboarding').classList.remove('hidden'); },
@@ -99,6 +164,7 @@ const App = {
       }
       if (e.key === 'Escape') {
         if (!$('#ctxMenu').classList.contains('hidden')) this.closeItemMenu();
+        else if (!$('#guide').classList.contains('hidden')) UI.closeGuide();
         else if (!$('#detail').classList.contains('hidden')) UI.closeDetail();
         else if (UI.view === 'search') UI.nav('home');
       }
@@ -173,10 +239,19 @@ const App = {
       const r = UI.catalogRefs(type);
       U.on($(r.cats), 'click', '.cat-item', (_e, el) => {
         UI.state[type].cat = el.dataset.cat;
-        UI.renderCatalog(type);
+        if (Lib.xtreamDeferred && ['movie', 'series'].includes(type) &&
+            el.dataset.cat !== '__all__' && el.dataset.cat !== '__fav__') {
+          this.loadXtreamCategory(type, el.dataset.cat);
+        } else {
+          UI.renderCatalog(type);
+        }
         $('#app').scrollTop = 0;
       });
       $(r.catFilter).addEventListener('input', U.debounce(() => UI.renderCategories(type), 200));
+      const sort = $(r.sort);
+      sort.innerHTML = Lib.SORTS[type].map(([v, label]) => `<option value="${v}">${U.esc(label)}</option>`).join('');
+      sort.value = UI.sortOf(type);
+      sort.addEventListener('change', () => UI.setSort(type, sort.value));
       $(r.filter).addEventListener('input', U.debounce((e) => {
         UI.state[type].filter = e.target.value;
         UI.renderCatalog(type);
@@ -305,6 +380,12 @@ const App = {
       const noun = { live: 'canal', movie: 'filme', series: 'série' }[target.type] || 'item';
       const group = target.group || 'Diversos';
       title = target.title || target.name;
+      if (target.type === 'live') {
+        acts.push([target.archive ? 'Programação e replay' : 'Programação', () => UI.openGuide(target)]);
+      }
+      if (window.bishop.externalPlayer && target.url && (target.type === 'live' || target.type === 'movie')) {
+        acts.push(['Abrir no player externo (VLC/mpv)', () => this.openInExternal(target)]);
+      }
       acts.push([`Ocultar ${noun}`, () => this.hide(() => Store.hideItem(target), `“${title}” oculto`)]);
       if (target.type in { live: 1, movie: 1, series: 1 }) {
         acts.push([`Ocultar categoria “${group}”`, () => this.hide(() => Store.hideGroup(target.type, group), `Categoria “${group}” oculta`)]);
@@ -320,6 +401,32 @@ const App = {
 
   closeItemMenu() {
     $('#ctxMenu').classList.add('hidden');
+  },
+
+  /** Filmes Xtream: a URL definitiva (extensão real) vem do get_vod_info. */
+  async openInExternal(item) {
+    const src = Store.activeSourceObj();
+    if (item.type === 'movie' && item.xtream && src && !item._info) {
+      const info = await Xtream.vodInfo(src, item.streamId);
+      if (info && info.ext) item.url = Xtream.vodUrl(src, item.streamId, info.ext);
+      item._info = info || {};
+    }
+    Player.openExternal(item);
+  },
+
+  /* ================================================================
+   * Guia de programação (EPG) e replay
+   * ================================================================ */
+  bindGuide() {
+    $('#guideClose').onclick = () => UI.closeGuide();
+    $('#guide').addEventListener('mousedown', (e) => { if (e.target.id === 'guide') UI.closeGuide(); });
+    U.on($('#guideList'), 'click', '.guide-row', (_e, el) => UI.guidePick(Number(el.dataset.gi)));
+
+    EPG.onUpdate(() => {
+      if (UI.view === 'settings') UI.renderEpgStatus();
+      if (EPG.ready() && UI.view === 'live') UI.fillEpg($$('#liveGrid .card'));
+      if (EPG.ready() && Player.open && Player.isLive) Player.refreshEpg();
+    });
   },
 
   hide(apply, msg) {
@@ -400,6 +507,7 @@ const App = {
           type: 'xtream',
           name: $('#xtName').value.trim() || (info.server_info && info.server_info.url) || 'Xtream',
           host, user, pass,
+          tz: (info.server_info && info.server_info.timezone) || '',
           expires: info.user_info.exp_date || null,
           maxConnections: info.user_info.max_connections || null
         });
@@ -457,6 +565,7 @@ const App = {
       if (!confirm(`Remover a lista “${src.name}”?`)) return;
       const wasActive = Store.data.activeSource === src.id;
       Store.removeSource(src.id);
+      EPG.forget(src.id);
       UI.renderSources();
       U.toast('Lista removida');
       if (wasActive) {
@@ -468,6 +577,14 @@ const App = {
         }
       }
     });
+  },
+
+  async refreshEpg() {
+    const src = Store.activeSourceObj();
+    if (!src) return;
+    const res = await EPG.refresh(src);
+    if (res.ok) U.toast('Guia de programação atualizado', 'ok');
+    else U.toast('Guia: ' + res.error, 'warn', 6000);
   },
 
   /**
@@ -563,8 +680,69 @@ const App = {
     $('#setBuffer').addEventListener('change', (e) => Store.set('buffer', e.target.value));
     $('#setResume').addEventListener('change', (e) => Store.set('resume', e.target.checked));
     $('#setAwake').addEventListener('change', (e) => Store.set('keepAwake', e.target.checked));
+    $('#setRefresh').addEventListener('change', (e) => Store.set('refreshHours', Number(e.target.value)));
+    $('#setAudioLang').addEventListener('change', (e) => Store.set('audioLang', e.target.value));
+    $('#setSubLang').addEventListener('change', (e) => Store.set('subLang', e.target.value));
+
+    // --- guia de programação ---
+    $('#setEpg').addEventListener('change', (e) => {
+      Store.set('epg', e.target.checked);
+      const src = Store.activeSourceObj();
+      if (src) EPG.init(src);
+      UI.renderEpgStatus();
+    });
+    $('#setEpgUrl').addEventListener('change', async (e) => {
+      const src = Store.activeSourceObj();
+      if (!src) return;
+      const url = U.cleanUrl(e.target.value);
+      if (url && !/^https?:\/\//i.test(url)) return U.toast('Informe um endereço começando com http:// ou https://', 'warn');
+      src.epgUrl = url;
+      Store.save();
+      await EPG.init(src);
+      if (Store.get('epg') && EPG.urlFor(src)) this.refreshEpg();
+    });
+    $('#epgRefreshBtn').onclick = () => this.refreshEpg();
+
+    // --- player externo (só no PC) ---
+    if (window.bishop.externalPlayer) {
+      const change = async (action) => {
+        const res = await action();
+        if (!res.ok && !res.canceled) U.toast(res.error, 'warn', 7000);
+        UI.renderExtPlayerInfo();
+      };
+      $('#chooseExtPlayerBtn').onclick = () => change(window.bishop.externalPlayer.choose);
+      $('#autoExtPlayerBtn').onclick = () => change(window.bishop.externalPlayer.reset);
+    } else {
+      $$('.desktop-only').forEach((el) => el.classList.add('hidden'));
+    }
+
+    // --- backup das listas e configurações (só no PC) ---
+    if (window.bishop.store.exportFile) {
+      $('#exportStoreBtn').onclick = async () => {
+        await Store.saveNow();
+        const res = await window.bishop.store.exportFile();
+        if (res.ok) U.toast(`Backup salvo em ${res.path}. Ele contém seus usuários e senhas sem cifragem: guarde em local seguro.`, 'ok', 9000);
+        else if (!res.canceled) U.toast('Não foi possível exportar: ' + res.error, 'warn');
+      };
+      $('#importStoreBtn').onclick = async () => {
+        await Store.saveNow();
+        // Até recarregar, nenhum salvamento da memória pode cobrir o backup importado.
+        Store.freeze();
+        const res = await window.bishop.store.importFile();
+        if (!res.ok) {
+          Store.unfreeze();
+          if (!res.canceled) U.toast(res.error, 'warn', 7000);
+          return;
+        }
+        U.toast(`Backup importado: ${res.sources} ${res.sources === 1 ? 'lista' : 'listas'}. Reabrindo…`, 'ok');
+        setTimeout(() => location.reload(), 900);
+      };
+      $('#openBackupsBtn').onclick = () => window.bishop.store.openBackups();
+    }
 
     $('#clearCacheBtn').onclick = async () => {
+      const src = Store.activeSourceObj();
+      if (src) await EPG.forget(src.id).then(() => EPG.init(src));
       await window.bishop.cache.clear();
       U.toast('Cache limpo. Use “Atualizar” em Fontes para recarregar.', 'ok');
     };

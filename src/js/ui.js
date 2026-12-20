@@ -29,12 +29,26 @@ const UI = {
     $$('.rail-item').forEach((b) => b.classList.toggle('active', b.dataset.nav === view));
     $('#app').scrollTop = 0;
     this._releaseHidden(view);
+    if (Lib.xtreamDeferred) {
+      if (view === 'movies') Lib.releaseXtreamType('series');
+      else if (view === 'series') Lib.releaseXtreamType('movie');
+      else {
+        Lib.releaseXtreamType('movie');
+        Lib.releaseXtreamType('series');
+      }
+    }
 
     switch (view) {
       case 'home':     this.renderHome(); break;
       case 'live':     this.renderCatalog('live', opts.cat); break;
-      case 'movies':   this.renderCatalog('movie', opts.cat); break;
-      case 'series':   this.renderCatalog('series', opts.cat); break;
+      case 'movies':
+        if (Lib.xtreamDeferred) App.openXtreamCatalog('movie', opts.cat);
+        else this.renderCatalog('movie', opts.cat);
+        break;
+      case 'series':
+        if (Lib.xtreamDeferred) App.openXtreamCatalog('series', opts.cat);
+        else this.renderCatalog('series', opts.cat);
+        break;
       case 'mylist':   this.renderMyList(); break;
       case 'search':   this.renderSearch(); break;
       case 'sources':  this.renderSources(); break;
@@ -123,7 +137,7 @@ const UI = {
     const full = thumb !== item.logo ? ` data-full="${U.esc(item.logo)}"` : '';
     const art = `<div class="card-fallback">${title}</div>` + (thumb
       // Sem src é uma capa solta de propósito (ver _trackImages), não um erro.
-      ? `<img class="card-img" src="${U.esc(thumb)}"${full} loading="lazy" decoding="async" alt="" onload="UI.imgLoad(this)" onerror="UI.imgError(this)">`
+      ? `<img class="card-img" src="${U.esc(thumb)}"${full} loading="lazy" decoding="async" alt="">`
       : '');
 
     return `
@@ -146,6 +160,21 @@ const UI = {
    * episódio, sem o título escrito. Imagem deitada num cartão de pôster
    * deixa o nome sempre visível, não só com o foco.
    */
+  /**
+   * A CSP bloqueia onload=/onerror= no HTML. Os eventos de imagem não sobem
+   * pela árvore, então são ouvidos no document, na fase de captura.
+   */
+  bindImages() {
+    document.addEventListener('load', ({ target }) => {
+      if (target instanceof HTMLImageElement && target.classList.contains('card-img')) this.imgLoad(target);
+    }, true);
+    document.addEventListener('error', ({ target }) => {
+      if (!(target instanceof HTMLImageElement)) return;
+      if (target.classList.contains('card-img')) this.imgError(target);
+      else if ('hideBroken' in target.dataset) target.style.visibility = 'hidden';
+    }, true);
+  },
+
   imgLoad(img) {
     const card = img.parentNode;
     if (card && card.classList.contains('card-poster') && img.naturalWidth > img.naturalHeight) {
@@ -298,9 +327,21 @@ const UI = {
    * CATÁLOGOS (TV / Filmes / Séries)
    * ================================================================ */
   catalogRefs(type) {
-    if (type === 'live')   return { cats: '#liveCats', grid: '#liveGrid', title: '#liveTitle', count: '#liveCount', filter: '#liveFilter', catFilter: '#liveCatFilter', shape: 'logo', label: 'TV ao Vivo' };
-    if (type === 'movie')  return { cats: '#movieCats', grid: '#movieGrid', title: '#movieTitle', count: '#movieCount', filter: '#movieFilter', catFilter: '#movieCatFilter', shape: 'poster', label: 'Filmes' };
-    return { cats: '#seriesCats', grid: '#seriesGrid', title: '#seriesTitle', count: '#seriesCount', filter: '#seriesFilter', catFilter: '#seriesCatFilter', shape: 'poster', label: 'Séries' };
+    if (type === 'live')   return { cats: '#liveCats', grid: '#liveGrid', title: '#liveTitle', count: '#liveCount', filter: '#liveFilter', catFilter: '#liveCatFilter', sort: '#liveSort', shape: 'logo', label: 'TV ao Vivo' };
+    if (type === 'movie')  return { cats: '#movieCats', grid: '#movieGrid', title: '#movieTitle', count: '#movieCount', filter: '#movieFilter', catFilter: '#movieCatFilter', sort: '#movieSort', shape: 'poster', label: 'Filmes' };
+    return { cats: '#seriesCats', grid: '#seriesGrid', title: '#seriesTitle', count: '#seriesCount', filter: '#seriesFilter', catFilter: '#seriesCatFilter', sort: '#seriesSort', shape: 'poster', label: 'Séries' };
+  },
+
+  /** Ordenação escolhida para o catálogo; fica gravada (vale para as próximas aberturas). */
+  sortOf(type) {
+    const s = Store.get('sort') || {};
+    return s[type] || 'default';
+  },
+
+  setSort(type, mode) {
+    Store.set('sort', { ...(Store.get('sort') || {}), [type]: mode });
+    this.renderCatalog(type);
+    $('#app').scrollTop = 0;
   },
 
   renderCatalog(type, forceCat) {
@@ -310,16 +351,27 @@ const UI = {
 
     this.renderCategories(type);
 
-    const label = st.cat === '__all__' ? `Todos · ${r.label}`
+    const label = st.cat === '__all__' && Lib.xtreamDeferred ? `Carregados · ${r.label}`
+      : st.cat === '__all__' ? `Todos · ${r.label}`
       : st.cat === '__fav__' ? `Favoritos · ${r.label}` : st.cat;
     $(r.title).textContent = label;
 
-    let items = Lib.byCategory(type, st.cat);
+    let items = Lib.sorted(Lib.byCategory(type, st.cat), this.sortOf(type));
     const q = U.norm(st.filter);
     if (q) items = items.filter((i) => (i._n || U.norm(i.title || i.name)).includes(q));
+    const sel = $(r.sort);
+    if (sel && sel.value !== this.sortOf(type)) sel.value = this.sortOf(type);
 
     $(r.count).textContent = `${items.length.toLocaleString('pt-BR')} ${items.length === 1 ? 'item' : 'itens'}`;
-    this.renderGrid($(r.grid), items, r.shape);
+    if (!items.length && Lib.xtreamDeferred && ['movie', 'series'].includes(type) &&
+        (st.cat === '__all__' || st.cat === '__fav__')) {
+      const noCategories = Lib.xtreamCategoriesLoaded[type] && !Lib.xtreamCategories[type].length;
+      $(r.grid).innerHTML = `<div class="empty" style="grid-column:1/-1">${noCategories
+        ? 'O servidor não retornou categorias para este catálogo.'
+        : 'Escolha uma categoria para carregar os itens.'}</div>`;
+    } else {
+      this.renderGrid($(r.grid), items, r.shape);
+    }
   },
 
   renderCategories(type) {
@@ -328,10 +380,12 @@ const UI = {
     const host = $(r.cats);
     const q = U.norm($(r.catFilter) ? $(r.catFilter).value : '');
     const total = Lib.listOf(type).length;
-    const favCount = Lib.listOf(type).filter((i) => Store.isFav(i.seriesKey || i.key)).length;
+    const favCount = Lib.xtreamDeferred
+      ? Lib.byCategory(type, '__fav__').length
+      : Lib.listOf(type).filter((i) => Store.isFav(i.seriesKey || i.key)).length;
 
     let html = `<button class="cat-item ${st.cat === '__all__' ? 'active' : ''}" data-cat="__all__">
-        <span class="label">Todos</span><span class="n">${total.toLocaleString('pt-BR')}</span></button>`;
+        <span class="label">${Lib.xtreamDeferred && ['movie', 'series'].includes(type) ? 'Carregados' : 'Todos'}</span>${total ? `<span class="n">${total.toLocaleString('pt-BR')}</span>` : ''}</button>`;
     if (favCount) {
       html += `<button class="cat-item ${st.cat === '__fav__' ? 'active' : ''}" data-cat="__fav__">
         <span class="label">★ Favoritos</span><span class="n">${favCount}</span></button>`;
@@ -339,7 +393,7 @@ const UI = {
     for (const c of Lib.cats[type]) {
       if (q && !U.norm(c.name).includes(q)) continue;
       html += `<button class="cat-item ${st.cat === c.name ? 'active' : ''}" data-cat="${U.esc(c.name)}">
-        <span class="label">${U.esc(c.name)}</span><span class="n">${c.count.toLocaleString('pt-BR')}</span></button>`;
+        <span class="label">${U.esc(c.name)}</span>${c.count ? `<span class="n">${c.count.toLocaleString('pt-BR')}</span>` : ''}</button>`;
     }
     host.innerHTML = html;
   },
@@ -366,10 +420,12 @@ const UI = {
       const frag = document.createDocumentFragment();
       while (wrap.firstChild) frag.appendChild(wrap.firstChild);
       const imgs = frag.querySelectorAll('.card-img');
+      const cards = shape === 'logo' ? Array.from(frag.querySelectorAll('.card')) : null;
       const sentinel = host.querySelector('.grid-sentinel');
       if (sentinel) sentinel.remove();
       host.appendChild(frag);
       this._trackImages(host, imgs);
+      if (cards) this.fillEpg(cards);
       host.dataset.shown = String(shown + slice.length);
 
       if (shown + slice.length < items.length) {
@@ -407,6 +463,20 @@ const UI = {
       this._imgIOs.set(host, io);
     }
     imgs.forEach((img) => io.observe(img));
+  },
+
+  /** Programa no ar em cada canal da grade, conforme o guia responde. */
+  async fillEpg(cards) {
+    if (typeof EPG === 'undefined' || !EPG.ready()) return;
+    const now = Date.now();
+    for (const card of cards) {
+      if (!card.isConnected || card.querySelector('.card-epg')) continue;
+      const it = Lib.get(card.dataset.key);
+      if (!it || it.type !== 'live') continue;
+      const nn = await EPG.nowNext(it, now).catch(() => null);
+      if (!nn || !nn.now || !card.isConnected || card.querySelector('.card-epg')) continue;
+      card.appendChild(U.el('div', 'card-epg', U.esc(nn.now.title)));
+    }
   },
 
   _observe(node, cb) {
@@ -476,7 +546,9 @@ const UI = {
     if (!items.length) {
       const other = counts.all
         ? '<li>Há resultados em outra aba — veja os números acima.</li>'
-        : '<li>Digite só o começo do nome, sem o ano ou a qualidade (HD, 4K).</li>' +
+        : Lib.xtreamDeferred
+          ? '<li>Abra Filmes ou Séries para carregar as categorias antes de buscar nesses catálogos.</li>'
+          : '<li>Digite só o começo do nome, sem o ano ou a qualidade (HD, 4K).</li>' +
           '<li>Ou use as iniciais: “bbb” encontra “Big Brother Brasil”.</li>';
       return show(`<div class="empty-title">Nenhum resultado</div><ol class="empty-hints">${other}</ol>`);
     }
@@ -508,6 +580,7 @@ const UI = {
       : 'linear-gradient(120deg,#2a1116,#12121a)';
     U.setHeart($('#detailFav'), Store.isFav(item.seriesKey || item.key));
     $('#detailPlot').textContent = item.plot || '';
+    $('#detailPlot').classList.remove('sk-lines');
     $('#detailEpisodes').classList.add('hidden');
     $('#detailPlayLabel').textContent = item.type === 'series' ? 'Assistir T1 E1' : 'Assistir';
 
@@ -529,8 +602,11 @@ const UI = {
     const src = Store.activeSourceObj();
 
     if (item.type === 'movie' && item.xtream && src && !item._info) {
+      if (!item.plot) $('#detailPlot').classList.add('sk-lines');
       const info = await Xtream.vodInfo(src, item.streamId);
-      if (info && this.detailItem === item) {
+      if (this.detailItem === item) $('#detailPlot').classList.remove('sk-lines');
+      // `_info` já preenchido: outra chamada igual desenhou a tela primeiro.
+      if (info && this.detailItem === item && !item._info) {
         item._info = info;
         Object.assign(item, {
           plot: info.plot || item.plot, cast: info.cast, director: info.director,
@@ -553,7 +629,9 @@ const UI = {
 
     if (!seasons && item.xtream && src) {
       $('#detailEpisodes').classList.remove('hidden');
-      $('#epList').innerHTML = '<div class="empty">Carregando episódios…</div>';
+      $('#epList').innerHTML = '<div class="sr-only" role="status">Carregando episódios…</div>' +
+        ('<div class="ep-item ep-sk" aria-hidden="true"><div></div><div class="ep-thumb sk"></div>' +
+         '<div class="sk-lines"></div></div>').repeat(4);
       try {
         const data = await Xtream.seriesInfo(src, item.seriesId);
         if (this.detailItem !== item) return;
@@ -564,6 +642,7 @@ const UI = {
         if (data.info.plot) $('#detailPlot').textContent = data.info.plot;
         item.epCount = Object.values(seasons).reduce((n, a) => n + a.length, 0);
       } catch (e) {
+        if (this.detailItem !== item) return;
         $('#epList').innerHTML = `<div class="empty">Não foi possível carregar os episódios.<br>${U.esc(String(e.message || e))}</div>`;
         return;
       }
@@ -626,7 +705,7 @@ const UI = {
         <div class="ep-item ${seen ? 'seen' : ''}" data-ep="${U.esc(String(ep.key))}" data-season="${U.esc(String(seasonNum))}">
           <div class="ep-num">${seen ? '✓' : (ep.episode || '')}</div>
           <div>${ep.thumb
-            ? `<img class="ep-thumb" src="${U.esc(U.img(ep.thumb, 'w300'))}" loading="lazy" onerror="this.style.visibility='hidden'">`
+            ? `<img class="ep-thumb" src="${U.esc(U.img(ep.thumb, 'w300'))}" data-hide-broken loading="lazy">`
             : '<div class="ep-thumb"></div>'}</div>
           <div style="min-width:0">
             <div class="ep-title">${U.esc(ep.title || ep.name)}${seen ? ' <span class="ep-seen">Assistido</span>' : ''}</div>
@@ -662,10 +741,16 @@ const UI = {
     }
 
     if (item.type === 'live') {
-      const list = Lib.byCategory('live', this.state.live.cat === '__all__' ? '__all__' : this.state.live.cat);
-      const idx = Math.max(0, list.findIndex((i) => i.key === item.key));
+      let list = Lib.byCategory('live', this.state.live.cat === '__all__' ? '__all__' : this.state.live.cat);
+      let idx = list.findIndex((i) => i.key === item.key);
+      // Aberto da home ou dos favoritos, fora da categoria selecionada: a troca
+      // de canal percorre todos os canais.
+      if (idx < 0) {
+        list = Lib.live;
+        idx = Math.max(0, list.findIndex((i) => i.key === item.key));
+      }
       this.closeDetail();
-      Player.play(item, { list: list.length ? list : Lib.live, index: idx });
+      Player.play(item, { list, index: idx });
       return;
     }
 
@@ -732,6 +817,114 @@ const UI = {
   },
 
   /* ================================================================
+   * GUIA — programação de um canal e replay (catch-up)
+   * ================================================================ */
+  guideItem: null,
+  guideProgs: [],
+
+  async openGuide(item) {
+    if (!item || item.type !== 'live') return;
+    this.guideItem = item;
+    const now = Date.now();
+    const days = Math.min(EPG.ARCHIVE_MAX_DAYS, item.archive || 0);
+    $('#guideTitle').textContent = item.title || item.name;
+    $('#guideSub').textContent = days
+      ? `Replay disponível dos últimos ${days} ${days === 1 ? 'dia' : 'dias'}`
+      : (item.group || '');
+    const logo = $('#guideLogo');
+    logo.classList.toggle('hidden', !item.logo);
+    if (item.logo) logo.src = item.logo; else logo.removeAttribute('src');
+
+    let progs = [];
+    if (EPG.ready()) {
+      progs = await EPG.programmes(item, now - (days ? days * 864e5 : 2 * 3600e3), now + 24 * 3600e3).catch(() => []);
+    }
+    if (this.guideItem !== item) return;
+    this.guideProgs = progs;
+    $('#guideList').innerHTML = progs.length
+      ? this.guideHTML(progs, item, now)
+      : `<div class="empty">${U.esc(this.guideEmptyMsg())}</div>`;
+    // Mostra só depois de montar: no Android o foco vai para o programa no ar.
+    $('#guide').classList.remove('hidden');
+    const cur = $('#guideList .guide-now');
+    if (cur) cur.scrollIntoView({ block: 'center' });
+  },
+
+  guideEmptyMsg() {
+    const st = EPG.status.state;
+    if (st === 'ok') return 'O guia não tem programação para este canal.';
+    if (st === 'loading') return 'Baixando a programação… tente de novo em instantes.';
+    return EPG.status.msg || 'Guia de programação indisponível.';
+  },
+
+  guideHTML(progs, item, now) {
+    const canReplay = !!(item.xtream && item.archive && item.streamId);
+    const oldest = now - (item.archive || 0) * 864e5;
+    let html = '', day = '';
+    progs.forEach((p, i) => {
+      const d = new Date(p.start).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' });
+      if (d !== day) { day = d; html += `<div class="guide-day">${U.esc(d)}</div>`; }
+      const live = p.start <= now && p.stop > now;
+      const past = p.stop <= now;
+      const replay = past && canReplay && p.start >= oldest;
+      const cls = live ? 'guide-now' : past ? (replay ? 'guide-past' : 'guide-past off') : 'guide-future';
+      const badge = live ? '<span class="guide-badge live">Agora</span>'
+        : replay ? '<span class="guide-badge">▶ Replay</span>' : '';
+      const bar = live
+        ? `<span class="guide-bar"><i style="width:${(EPG.progress(p, now) * 100).toFixed(1)}%"></i></span>` : '';
+      html += `
+        <button class="guide-row ${cls}" data-gi="${i}">
+          <span class="guide-time">${EPG.hhmm(p.start)}</span>
+          <span class="guide-info">
+            <span class="guide-name">${U.esc(p.title)}${badge}</span>
+            ${p.desc ? `<span class="guide-desc">${U.esc(p.desc)}</span>` : ''}
+            ${bar}
+          </span>
+        </button>`;
+    });
+    return html;
+  },
+
+  /** Programa escolhido no guia: o do momento abre o canal; os que já passaram, o replay. */
+  async guidePick(i) {
+    const p = this.guideProgs[i], item = this.guideItem;
+    if (!p || !item) return;
+    const now = Date.now();
+    if (p.start <= now && p.stop > now) {
+      this.closeGuide();
+      const playing = Player.open && Player.item && Player.item.key === item.key;
+      if (!playing) this.playItem(item);
+      return;
+    }
+    if (p.start > now) return U.toast(`Começa às ${EPG.hhmm(p.start)}.`);
+    if (!(item.xtream && item.archive && item.streamId)) return U.toast('Este canal não tem replay.', 'warn');
+    if (p.start < now - item.archive * 864e5) return U.toast('Este programa já saiu do período de replay do canal.', 'warn');
+
+    const src = Store.activeSourceObj();
+    if (!src || src.type !== 'xtream') return U.toast('O replay só funciona em listas Xtream Codes.', 'warn');
+    await Xtream.ensureTimezone(src);
+    const when = new Date(p.start).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    this.closeGuide();
+    Player.play({
+      key: `r${item.key}:${p.start}`,
+      type: 'replay',
+      name: p.title,
+      title: p.title,
+      logo: item.logo,
+      group: item.group,
+      url: Xtream.timeshiftUrl(src, item.streamId, p.start, p.stop, 'ts'),
+      altUrl: Xtream.timeshiftUrl(src, item.streamId, p.start, p.stop, 'm3u8'),
+      xtream: true
+    }, { subtitle: `Replay · ${item.title || item.name} · ${when}–${EPG.hhmm(p.stop)}` });
+  },
+
+  closeGuide() {
+    $('#guide').classList.add('hidden');
+    this.guideItem = null;
+    this.guideProgs = [];
+  },
+
+  /* ================================================================
    * FONTES
    * ================================================================ */
   renderSources() {
@@ -754,19 +947,21 @@ const UI = {
       const desc = s.type === 'xtream' ? `${U.esc(s.host)} · ${U.esc(s.user)}`
         : s.type === 'url' ? U.esc(s.url) : U.esc(s.path || 'arquivo local');
       const sync = s.lastSync ? new Date(s.lastSync).toLocaleString('pt-BR') : 'nunca';
+      const count = s.count && !(window.bishop.platform === 'android' && s.type === 'xtream')
+        ? `${s.count.toLocaleString('pt-BR')} itens · ` : '';
       return `
-        <div class="source-item ${active ? 'active' : ''}" data-src="${s.id}">
+        <div class="source-item ${active ? 'active' : ''}" data-src="${U.esc(s.id)}">
           <div class="src-ico">${icons[s.type] || icons.url}</div>
           <div class="src-info">
             <div class="src-name">${U.esc(s.name)} <span class="src-tag">${active ? 'Em uso' : tags[s.type]}</span></div>
             <div class="src-desc">${desc}</div>
-            <div class="src-desc">${s.count ? s.count.toLocaleString('pt-BR') + ' itens · ' : ''}atualizado: ${sync}</div>
+            <div class="src-desc">${count}atualizado: ${sync}</div>
           </div>
           <div class="src-actions">
-            ${active ? '' : `<button class="btn btn-ghost sm" data-use="${s.id}">Usar</button>`}
-            ${s.type === 'url' ? `<button class="btn btn-ghost sm" data-edit="${s.id}">Editar</button>` : ''}
-            <button class="btn btn-ghost sm" data-sync="${s.id}">Atualizar</button>
-            <button class="btn btn-danger sm" data-del="${s.id}">Remover</button>
+            ${active ? '' : `<button class="btn btn-ghost sm" data-use="${U.esc(s.id)}">Usar</button>`}
+            ${s.type === 'url' ? `<button class="btn btn-ghost sm" data-edit="${U.esc(s.id)}">Editar</button>` : ''}
+            <button class="btn btn-ghost sm" data-sync="${U.esc(s.id)}">Atualizar</button>
+            <button class="btn btn-danger sm" data-del="${U.esc(s.id)}">Remover</button>
           </div>
         </div>`;
     }).join('');
@@ -777,7 +972,7 @@ const UI = {
 
   sourceEditHTML(s, active, icons) {
     return `
-      <div class="source-item editing ${active ? 'active' : ''}" data-src="${s.id}">
+      <div class="source-item editing ${active ? 'active' : ''}" data-src="${U.esc(s.id)}">
         <div class="src-ico">${icons.url}</div>
         <div class="src-edit">
           <label class="field">
@@ -796,7 +991,7 @@ const UI = {
           </div>
         </div>
         <div class="src-actions">
-          <button class="btn btn-play sm" data-save="${s.id}">Salvar</button>
+          <button class="btn btn-play sm" data-save="${U.esc(s.id)}">Salvar</button>
           <button class="btn btn-ghost sm" data-cancel-edit>Cancelar</button>
         </div>
       </div>`;
@@ -810,12 +1005,46 @@ const UI = {
     $('#setBuffer').value = Store.get('buffer') || 'normal';
     $('#setResume').checked = !!Store.get('resume');
     $('#setAwake').checked = !!Store.get('keepAwake');
+    $('#setRefresh').value = String(Store.get('refreshHours') ?? 12);
+    $('#setAudioLang').value = Store.get('audioLang') || '';
+    $('#setSubLang').value = Store.get('subLang') || 'off';
+    $('#setEpg').checked = !!Store.get('epg');
+    const src = Store.activeSourceObj();
+    const epgUrl = $('#setEpgUrl');
+    epgUrl.value = (src && src.epgUrl) || '';
+    epgUrl.disabled = !src;
+    epgUrl.placeholder = src && EPG.urlFor({ ...src, epgUrl: '' })
+      ? 'Automático (endereço do painel ou da lista)'
+      : 'Endereço XMLTV do guia (http://…)';
+    this.renderEpgStatus();
+    if (window.bishop.externalPlayer) {
+      this.renderExtPlayerInfo();
+    }
     this.renderHidden();
     const info = await window.bishop.appInfo();
     $('#aboutInfo').innerHTML =
       `BishopTV v${U.esc(info.version)} · ${U.esc(info.platform || 'Electron ' + info.electron)} · Chromium ${U.esc(info.chrome)}<br>` +
       `Dados salvos em: ${U.esc(info.userData)}<br><br>` +
       `Este app apenas reproduz as listas que você fornece — ele não inclui, hospeda nem distribui nenhum conteúdo.`;
+  },
+
+  renderEpgStatus() {
+    const st = EPG.status;
+    $('#epgStatus').textContent = st.msg || '';
+    $('#epgStatus').classList.toggle('warn', st.state === 'error');
+    $('#epgRefreshBtn').disabled = st.state === 'loading' || st.state === 'none' || st.state === 'off' ||
+      !Store.activeSourceObj();
+  },
+
+  async renderExtPlayerInfo() {
+    const box = $('#extPlayerInfo');
+    const res = await window.bishop.externalPlayer.detect();
+    const status = res.ok
+      ? `Usando ${res.name}: ${res.path}`
+      : (res.error || 'Nenhum player encontrado. Instale o VLC (videolan.org) ou o mpv, ou escolha o programa.');
+    box.textContent = [res.notice, status].filter(Boolean).join(' — ');
+    box.classList.toggle('warn', !res.ok || !!res.notice);
+    $('#autoExtPlayerBtn').classList.toggle('hidden', !res.custom && !res.notice);
   },
 
   renderHidden() {

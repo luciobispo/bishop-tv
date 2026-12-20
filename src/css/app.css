@@ -729,19 +729,29 @@ kbd {
 @keyframes toastIn { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
 
 #globalLoader { position: fixed; inset: 0; z-index: 180; background: rgba(6,6,9,.9); display: grid; place-items: center; }
-.gl-box { text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+/* Fundo sólido: cobre a página de trás, menos o menu e os botões da janela. */
+.gl-sk { position: absolute; inset: 34px 0 0 var(--rail-w); overflow: hidden; background: #08080c; padding: 36px var(--gutter) 0; }
+.gl-sk .sk { background: #16161d; }
+.gl-box { position: relative; padding: 26px 34px; border-radius: 14px; background: rgba(6,6,9,.88); text-align: center; display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .gl-text { font-size: 15px; font-weight: 600; }
 .gl-sub { font-size: 12.5px; color: var(--txt-faint); }
 
 .empty { text-align: center; padding: 70px 20px; color: var(--txt-faint); font-size: 14px; }
 
-/* skeleton de carregamento das rows */
-.sk-row { padding: 0 var(--gutter) 30px; }
-.sk-title { width: 190px; height: 20px; border-radius: 5px; margin-bottom: 16px; }
+/* Skeleton de carregamento. Só a opacidade muda: ela é animada sem redesenhar
+   a tela, ao contrário de um brilho que se move (pesado no Firestick). */
+.sk-hero { height: 34vh; border-radius: var(--radius); margin-bottom: 26px; }
 .sk-track { display: flex; gap: 8px; }
 .sk-card { flex: 0 0 auto; width: 190px; aspect-ratio: 2/3; border-radius: var(--radius); }
-.sk { background: linear-gradient(90deg, #17171e 25%, #232330 50%, #17171e 75%); background-size: 200% 100%; animation: shimmer 1.4s infinite; }
-@keyframes shimmer { to { background-position: -200% 0; } }
+.sk, .sk-lines::before { background: #232330; animation: sk-pulse 1.5s ease-in-out infinite; }
+.sk-lines::before {
+  content: ''; display: block; width: 100%; max-width: 620px; height: 46px; border-radius: 4px;
+  -webkit-mask: linear-gradient(#000 0 12px, transparent 12px 17px, #000 17px 29px, transparent 29px 34px, #000 34px);
+  mask: linear-gradient(#000 0 12px, transparent 12px 17px, #000 17px 29px, transparent 29px 34px, #000 34px);
+}
+.ep-sk { pointer-events: none; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@keyframes sk-pulse { 50% { opacity: .45; } }
 
 /* ======================= RESPONSIVO ======================= */
 @media (max-width: 1180px) {
@@ -790,7 +800,7 @@ kbd {
 }
 /* Brilho que atravessa só o emblema (a máscara é o próprio logo). */
 .sp-shine {
-  -webkit-mask: url(../img/logo.png) center / contain no-repeat;
+  -webkit-mask: url(../img/logo.webp) center / contain no-repeat;
   background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.8) 50%, transparent 62%) 100% 0 / 250% 100% no-repeat;
   animation: spShine .9s 1.1s ease-in-out both;
 }
@@ -837,7 +847,63 @@ kbd {
    animação" desligados no Windows; só a pulsação contínua do brilho sai. */
 @media (prefers-reduced-motion: reduce) {
   .sp-glow { animation: spGlowIn .8s .5s ease-out both; }
+  .sk, .sk-lines::before { animation: none; }
 }
+
+/* ======================= GUIA (EPG) E REPLAY ======================= */
+/* Acima do player: o guia também abre com o vídeo tocando. */
+#guide { z-index: 130; }
+.guide-box {
+  width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px);
+  display: flex; flex-direction: column;
+  background: var(--bg-elev); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  box-shadow: 0 30px 80px rgba(0,0,0,.6); overflow: hidden;
+}
+.guide-head { display: flex; align-items: center; gap: 14px; padding: 18px 20px; border-bottom: 1px solid var(--line-soft); }
+.guide-head img { width: 64px; height: 40px; object-fit: contain; flex-shrink: 0; }
+.guide-titles { flex: 1; min-width: 0; }
+.guide-titles h3 { font-size: 18px; font-weight: 680; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide-list { overflow-y: auto; padding: 6px 10px 14px; }
+.guide-day {
+  position: sticky; top: 0; z-index: 1; background: var(--bg-elev);
+  padding: 14px 10px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 1.4px; color: var(--txt-faint);
+}
+.guide-row {
+  display: flex; gap: 14px; width: 100%; text-align: left; align-items: flex-start;
+  background: none; border: 0; border-radius: var(--radius); padding: 10px; color: var(--txt-dim);
+  cursor: pointer; font: inherit;
+}
+.guide-row:hover { background: rgba(255,255,255,.07); color: #fff; }
+.guide-row.guide-now { background: rgba(229,9,20,.16); color: #fff; }
+.guide-row.guide-past.off, .guide-row.guide-future { cursor: default; }
+.guide-row.guide-past.off { opacity: .55; }
+.guide-time { width: 46px; flex-shrink: 0; font-variant-numeric: tabular-nums; font-size: 13px; padding-top: 1px; color: var(--txt-faint); }
+.guide-now .guide-time { color: #fff; }
+.guide-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.guide-name { font-size: 14px; font-weight: 600; color: inherit; }
+.guide-desc {
+  font-size: 12px; color: var(--txt-faint); line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.guide-badge {
+  display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 4px; vertical-align: 1px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .4px; background: rgba(255,255,255,.12); color: #fff;
+}
+.guide-badge.live { background: var(--accent); }
+.guide-bar { display: block; height: 3px; border-radius: 2px; background: rgba(255,255,255,.18); margin-top: 4px; }
+.guide-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+
+/* Programa no ar sobre o logo do canal. */
+.card-epg {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+  padding: 14px 9px 6px; font-size: 11px; line-height: 1.25; color: #fff;
+  background: linear-gradient(0deg, rgba(0,0,0,.85), transparent);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none;
+}
+
+.sort-select { max-width: 210px; }
+.setting-ctl { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.setting .muted.warn, .muted.warn { color: #f5a524; }
 
 /* ======================= ANDROID ======================= */
 /* Sem janela para minimizar/fechar: o sistema cuida disso. */
@@ -863,3 +929,5 @@ kbd {
 .is-android .rail-item:focus .rail-ico { background: #fff; color: #0b0b0f; transform: scale(1.06); }
 .is-android .cat-item:focus { background: rgba(255,255,255,.18); color: #fff; }
 .is-android .cat-item.active:focus { background: var(--accent); }
+.is-android .guide-row:focus { background: rgba(255,255,255,.16); color: #fff; box-shadow: 0 0 0 3px #fff; }
+.is-android .guide-row.guide-now:focus { background: rgba(229,9,20,.35); }

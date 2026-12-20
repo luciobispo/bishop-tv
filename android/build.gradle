@@ -12,6 +12,21 @@ buildscript {
 
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
+
+        // Dependências internas do plugin do Android, com falhas conhecidas nas
+        // versões que ele pede. Só rodam no build: nada disto vai no APK. Ao
+        // atualizar o plugin, veja no OSV-Scanner se ainda são necessárias.
+        classpath platform('io.netty:netty-bom:4.1.137.Final')
+        constraints {
+            classpath 'com.google.guava:guava:33.7.2-jre'
+            classpath 'org.bouncycastle:bcprov-jdk18on:1.85'
+            classpath 'org.bouncycastle:bcpkix-jdk18on:1.85'
+            classpath 'org.bouncycastle:bcutil-jdk18on:1.85'
+            classpath 'org.bitbucket.b_c:jose4j:0.9.6'
+            classpath 'org.apache.commons:commons-compress:1.26.0'
+            classpath 'org.apache.commons:commons-lang3:3.18.0'
+            classpath 'org.jdom:jdom2:2.0.6.1'
+        }
     }
 }
 

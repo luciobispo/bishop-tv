@@ -1,7 +1,7 @@
 {
   "name": "bishoptv",
   "productName": "BishopTV",
-  "version": "1.0.1",
+  "version": "1.0.4",
   "description": "BishopTV — player IPTV com interface estilo Netflix: listas .m3u, URL e Xtream Codes",
   "main": "main.js",
   "author": "lucio",
@@ -23,8 +23,19 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.5.2",
-    "electron": "^33.3.1",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "minimatch@^9.0.0": "^11.0.9",
+    "minimatch@^10.0.0": "^11.0.9",
+    "tar@^7.0.0": "^8.1.10",
+    "semver@~7.7.3": "^7.8.6",
+    "@electron/asar": "^4.3.4",
+    "@electron/universal": "^3.0.6",
+    "temp": {
+      "rimraf": "^6.1.4"
+    }
   },
   "build": {
     "appId": "com.lucio.bishoptv",
@@ -32,10 +43,16 @@
     "files": [
       "main.js",
       "preload.js",
+      "security.js",
       "src/**/*",
       "!src/logo.png",
+      "!node_modules/**/*",
       "node_modules/hls.js/dist/hls.min.js",
       "node_modules/mpegts.js/dist/mpegts.js"
+    ],
+    "electronLanguages": [
+      "pt-BR",
+      "en-US"
     ],
     "win": {
       "icon": "src/img/logo.png",
